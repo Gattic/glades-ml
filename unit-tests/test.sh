@@ -3,10 +3,11 @@
 # Resolve relative to this script so both `unit-tests/test.sh chiron-phs`
 # and `cd unit-tests && ./test.sh chiron-phs` work.
 #
-# The documentation/benchmark consistency check
-# (`unit-tests/checkdocstier2.sh`, Tier 2 tables in docs/qnn-vs-dff.md vs.
-# the benchmark JSON snapshot) runs alongside the default suite, `nnall`,
-# and `qnn`, and is also available as its own selector.
+# The documentation/benchmark consistency checks run alongside the default
+# suite, `nnall`, and `qnn`, and are also available as their own selectors:
+#   docs-tier2    unit-tests/checkdocstier2.sh    Tier 2 tables in docs/qnn-vs-dff.md
+#   docs-qnneval  unit-tests/checkdocsqnneval.sh  tables in docs/qnn-eval-program.md
+#   docs          both
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -15,19 +16,37 @@ run_docs_tier2_check() {
 	bash ./checkdocstier2.sh
 }
 
+run_docs_qnneval_check() {
+	echo "[test.sh] Verifying QNN evaluation-program docs tables against benchmark JSON..."
+	bash ./checkdocsqnneval.sh
+}
+
+run_docs_checks() {
+	run_docs_tier2_check
+	run_docs_qnneval_check
+}
+
 if [[ "${1:-}" == "package-consumer" ]]; then
 	exec cmake -P ../tests/package-consumer/run.cmake
 fi
 
 if [[ $# -eq 0 ]]; then
 	./build/glades-unit-tests
-	run_docs_tier2_check
+	run_docs_checks
 	exit 0
 fi
 
 case "$1" in
-	docs-tier2|docs|qnn-docs)
+	docs-tier2)
 		run_docs_tier2_check
+		exit 0
+		;;
+	docs-qnneval)
+		run_docs_qnneval_check
+		exit 0
+		;;
+	docs|qnn-docs)
+		run_docs_checks
 		exit 0
 		;;
 esac
@@ -36,6 +55,6 @@ esac
 
 case "$1" in
 	nnall|qnn)
-		run_docs_tier2_check
+		run_docs_checks
 		;;
 esac
