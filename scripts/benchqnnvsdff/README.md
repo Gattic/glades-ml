@@ -9,6 +9,8 @@ For architectural trade-offs and guidance on when to pick `TYPE_QNN` (or `LAYER_
 - `scripts/benchqnnvsdff.sh` — Entry-point driver that builds `glades` and the standalone worker binary (forwarding `CMAKE_CUDA_COMPILER` / `CMAKE_CUDA_ARCHITECTURES` from `build/CMakeCache.txt`), spawns one fresh OS process per `(task, model)`, writes `results.tsv`, and renders Markdown summary tables (`report.md`). With `--json` it instead writes one JSON object per run into `results.json`.
 - `scripts/benchqnnvsdff/bench_qnn_vs_dff.cpp` — C++98-compatible isolated worker executable implementing all datasets, model matrices, training/evaluation loops, equivariance/invariance probes, and timing/memory probes.
 - `scripts/benchqnnvsdff/CMakeLists.txt` — Minimal CMake project linking against the in-tree `build/` `glades` target (`find_package(glades REQUIRED)`), automatically matching `GLADES_ENABLE_CUDA` from `build/CMakeCache.txt`.
+- `scripts/benchqnnvsdff/compare_results.py` — Checks that two `--json` result files are numerically identical (every deterministic field of every record).
+- `scripts/benchqnnvsdff/compare_timing.py` — Compares the training and prediction times of two builds from repeated `--json` runs (see [Comparing Two Builds](#comparing-two-builds)).
 
 ## Quickstart
 
@@ -87,6 +89,22 @@ By default, artifacts are written to `artifacts/bench_qnn_vs_dff_<YYYYMMDD-HHMMS
 | `orbital_slater_id` / `orbital_slater_ood` | Synthetic `loadSlaterKosterOrbital` | Tight-binding Slater–Koster $p$–$p$ molecular orbital overlap $S_{pp}(\mathbf{r},\mathbf{p}_1,\mathbf{p}_2)$; input `(0,r), (0,p1), (0,p2)` (3 quats), target 1 scalar (`READOUT_REAL_PART`, strictly $\mathrm{SO}(3)$-invariant); $N_{\text{train}}=192, N_{\text{test}}=256$, `batch=16`, 400 ep. OOD: train upper polar cone $\hat{r}_z > 0.65$, test lower hemisphere $\hat{r}_z < -0.35$ | 5 seeds |
 | `orbital_kepler_id` / `orbital_kepler_ood` | Synthetic `loadKeplerOrbit` | 3D Keplerian two-body orbits ($\mu=1$); input `(0,r), (0,v)` (2 quats), target `(\varepsilon, e_x, e_y, e_z)` (invariant specific energy + equivariant Laplace–Runge–Lenz eccentricity vector, `READOUT_SPLIT_COMPONENTS`); $N_{\text{train}}=192, N_{\text{test}}=256$, `batch=16`, 400 ep. OOD: train near-equatorial prograde ($i \in [0^\circ, 25^\circ]$), test inclined/polar/retrograde ($i \in [65^\circ, 180^\circ]$) | 5 seeds |
 
+## Comparing Two Builds
+
+For a change that must not alter numerics, such as a refactor of `sgd_qnn.cpp`, run the full suite on both builds and compare:
+
+```bash
+bash scripts/benchqnnvsdff.sh --tasks all --json --skip-build --out-dir /tmp/new_1      # in the candidate checkout
+bash scripts/benchqnnvsdff.sh --tasks all --json --skip-build --out-dir /tmp/old_1      # in the baseline checkout
+python3 scripts/benchqnnvsdff/compare_results.py /tmp/old_1/results.json /tmp/new_1/results.json
+python3 scripts/benchqnnvsdff/compare_timing.py --baseline /tmp/old_{1,2,3}/results.json --candidate /tmp/new_{1,2,3}/results.json
+```
+
+- Build both sides with the same configuration. On five sampled `TYPE_QNN` configurations the same source trained 0.5% to 9% slower in a CPU-only build than in a CUDA-enabled one.
+- Interleave the runs (new, old, new, old, ...) and keep the machine otherwise idle; `compare_timing.py` takes the median over the runs of each side per record.
+- The `TYPE_DFF` rows of its table do not execute the QNN engine and show the drift of the machine between the two sides.
+- `sgd_qnn.cpp` is compiled with `-ffp-contract=off`; a baseline from before that flag has to be built with it to be numerically comparable.
+
 ## Metric Definitions
 
 - **Params (Act / Stored)**: Active scalar parameters contributing to the forward pass vs. total stored floats in weight/bias tensors. For `LAYER_SO3_EQUIVARIANT`, each bias stores 3 active scalars `(bL, bR, bS)` in a 4-float `Quaternion` (`k` unused).
@@ -100,7 +118,7 @@ By default, artifacts are written to `artifacts/bench_qnn_vs_dff_<YYYYMMDD-HHMMS
   - Joint scalar + 3D vector tasks (`mol_pes_*`, `orbital_kepler_*`): `4D RMSE` over `(scalar, vx, vy, vz)`, `Energy RMSE` on lane 0, `Force Ang (deg)` / `LRL Ang (deg)` on lanes `(1, 2, 3)`, `Test R2`, and `Equiv Err (max)`.
   - Scalar invariant task (`orbital_slater_*`): `Test RMSE`, `Test MAE`, `Test R2`, and `Invar Err (max)` ($\max |f(u \mathbf{q} u^*) - f(\mathbf{q})|$ over 32 random rotations of 3-quaternion inputs).
 - **Dow Jones OHLC (`dow_ohlc`)**: Test RMSE in $\sigma$ and USD, test MAE ($\sigma$), test $R^2$, and directional accuracy (% of Q2 weeks where `sign(pred - close) == sign(actual_next_close - close)`).
-- **Wall-Clock & Memory**: `Train (ms)` (`CLOCK_MONOTONIC`), `Predict us/split (us/smp)` averaged over `--predict-repeats-*`, `Peak Heap Delta (KiB)` (`mallinfo2().uordblks`), analytical `Core` state bytes vs. serialized `weights.bin` bytes, and isolated `Peak RSS (KiB)` (`getrusage`).
+- **Wall-Clock & Memory**: `Train (ms)` (`CLOCK_MONOTONIC`), `Predict us/split (us/smp)` averaged over `--predict-repeats-*`, `Peak Heap Delta (KiB)` (`mallinfo2().uordblks` sampled between epochs; it includes freed chunks held in glibc's thread cache, a few KiB that depend on the allocation pattern), analytical `Core` state bytes vs. serialized `weights.bin` bytes, and isolated `Peak RSS (KiB)` (`getrusage`).
 
 ## Output Schema (`results.json`, `--json`)
 
