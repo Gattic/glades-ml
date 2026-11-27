@@ -335,9 +335,14 @@ inline void pairApplyMapBackward(const Quaternion& w, Quaternion& gw, bool dualC
 // Paired equivariant bilinear transition for one output node (two quaternions).
 //   L = bL + sum_n mapL_n(a_n),  R = bR + sum_n mapR_n(a_n),  z = bz + L R
 // Wnode holds (left map, right map) for every input node: 2 * (qIn / 2) quaternions.
-// Biases are invariant scalars: bias1 = (L1.r, R1.r, z1.r, -) and, for dual
+// Biases are invariant scalars: bias1 = (L1.r, R1.r, z1.r, mu) and, for dual
 // quaternions only, bias2 = (L2.r, R2.r, z2.r, -). The Cl(3,0) part-2 scalar is
 // the parity-odd pseudoscalar and therefore has no bias.
+//
+// Dual quaternions only: z1.r += mu * z2.r. Both scalars are invariant under
+// the adjoint action, but dual-number arithmetic never lets a dual part reach
+// a real part; mu lets translation-dependent invariants (reciprocal products,
+// pitches) enter the real scalar channel.
 inline void pairForwardNode(const Quaternion* Wnode,
                             const Quaternion& bias1,
                             const Quaternion& bias2,
@@ -369,16 +374,23 @@ inline void pairForwardNode(const Quaternion* Wnode,
 	pairMul(l1, l2, r1, r2, rule.sigma, outZ[0], outZ[1]);
 	outZ[0].r += bias1.j;
 	if (rule.dualCoupling)
+	{
 		outZ[1].r += bias2.j;
+		outZ[0].r += bias1.k * outZ[1].r;
+	}
 }
 
+// `bias` and `z` are the transition biases and the pre-activations produced by
+// pairForwardNode for this row.
 inline void pairBackward(const Quaternion* W,
                          Quaternion* gW,
+                         const Quaternion* bias,
                          Quaternion* gBias,
                          const PairRule& rule,
                          unsigned int qIn,
                          unsigned int qOut,
                          const Quaternion* aIn,
+                         const Quaternion* z,
                          const Quaternion* delta,
                          const Quaternion* eqL,
                          const Quaternion* eqR,
@@ -389,7 +401,13 @@ inline void pairBackward(const Quaternion* W,
 	for (unsigned int m = 0u; m < nodesOut; ++m)
 	{
 		const Quaternion& d1 = delta[2u * m];
-		const Quaternion& d2 = delta[2u * m + 1u];
+		Quaternion d2 = delta[2u * m + 1u];
+		if (rule.dualCoupling)
+		{
+			// z1.r += mu * z2.r
+			gBias[2u * m].k += d1.r * z[2u * m + 1u].r;
+			d2.r += bias[2u * m].k * d1.r;
+		}
 		const Quaternion& l1 = eqL[2u * m];
 		const Quaternion& l2 = eqL[2u * m + 1u];
 		const Quaternion& r1 = eqR[2u * m];
@@ -400,17 +418,14 @@ inline void pairBackward(const Quaternion* W,
 		const Quaternion gR1 = Quaternion::mulConjLeft(l1, d1) + Quaternion::mulConjLeft(l2, d2);
 		const Quaternion gR2 = (Quaternion::mulConjLeft(l2, d1) * rule.sigma) + Quaternion::mulConjLeft(l1, d2);
 
-		if (gBias)
+		gBias[2u * m].r += gL1.r;
+		gBias[2u * m].i += gR1.r;
+		gBias[2u * m].j += d1.r;
+		if (rule.dualCoupling)
 		{
-			gBias[2u * m].r += gL1.r;
-			gBias[2u * m].i += gR1.r;
-			gBias[2u * m].j += d1.r;
-			if (rule.dualCoupling)
-			{
-				gBias[2u * m + 1u].r += gL2.r;
-				gBias[2u * m + 1u].i += gR2.r;
-				gBias[2u * m + 1u].j += d2.r;
-			}
+			gBias[2u * m + 1u].r += gL2.r;
+			gBias[2u * m + 1u].i += gR2.r;
+			gBias[2u * m + 1u].j += d2.r;
 		}
 
 		const size_t rowOff = static_cast<size_t>(m) * static_cast<size_t>(nodesIn) * 2u;

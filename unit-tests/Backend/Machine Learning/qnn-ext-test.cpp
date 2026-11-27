@@ -74,8 +74,11 @@ struct NetCase
 	// Real lanes are species ids (cycled over 1..speciesCount-1; token `paddingToken`
 	// gets id 0 when >= 0).
 	int paddingToken;
+	// Dual-quaternion layers: start from a non-zero scalar coupling mu
+	// (set_dual_coupling) instead of the initial value 0.
+	bool nonzeroDualCoupling;
 
-	NetCase() : label(""), realIn(0u), realOut(0u), paddingToken(-1) {}
+	NetCase() : label(""), realIn(0u), realOut(0u), paddingToken(-1), nonzeroDualCoupling(false) {}
 };
 
 glades::NNetwork* build_net(const NetCase& nc, uint64_t seed, float lr)
@@ -149,6 +152,36 @@ std::vector<float> predict(glades::NNetwork& net, const std::vector<float>& x, u
 	for (unsigned int k = 0u; k < realOut; ++k)
 		out[k] = res.getFloat(k * 2u + 1u);
 	return out;
+}
+
+// The dual scalar coupling z1.r += mu * z2.r is initialized with mu = 0, which
+// zeroes the backward path through it. Gives every node a coupling of
+// magnitude 0.3..0.8 with alternating sign. `biases` are the bias arrays of
+// the transitions of an already allocated dual-quaternion network.
+void set_dual_coupling(const std::vector<QuatVec*>& biases, uint64_t seed)
+{
+	glades::rng::Engine eng;
+	glades::rng::seed_engine(eng, seed);
+	for (size_t t = 0u; t < biases.size(); ++t)
+	{
+		QuatVec& bias = *biases[t];
+		for (size_t m = 0u; m + 1u < bias.size(); m += 2u)
+		{
+			const float magnitude = glades::rng::uniform_float(eng, 0.3f, 0.8f);
+			bias[m].k = (((m / 2u) % 2u) == 0u) ? magnitude : -magnitude;
+		}
+	}
+}
+
+// Bias arrays of all transitions. A template so that the engine's private
+// state type is only named by the test entry point, which is its friend.
+template <typename QnnState>
+std::vector<QuatVec*> transition_biases(QnnState& state)
+{
+	std::vector<QuatVec*> biases;
+	for (size_t t = 0u; t < state.T.size(); ++t)
+		biases.push_back(&state.T[t].bias);
+	return biases;
 }
 
 // Regression loss the engine differentiates: sum_k (pred_k - y_k)^2.
@@ -458,6 +491,18 @@ std::vector<NetCase> make_cases()
 	c.qnn.residual = true;
 	cases.push_back(c);
 
+	// Appended last: other tests address the cases above by index.
+	c = NetCase();
+	c.label = "dual-quaternion SE(3) polar, scalar coupling mu != 0";
+	c.hidden = widths(4u, 4u);
+	c.realIn = 16u;
+	c.realOut = 8u;
+	c.qnn.layerMode = QuaternionConfig::LAYER_SE3_DUAL_EQUIVARIANT;
+	c.qnn.activationMode = QuaternionConfig::ACT_POLAR_TANH;
+	c.qnn.outputReadout = QuaternionConfig::READOUT_SPLIT_COMPONENTS;
+	c.nonzeroDualCoupling = true;
+	cases.push_back(c);
+
 	return cases;
 }
 
@@ -554,6 +599,8 @@ void QNNExtUnitTest()
 		glades::NumberInput di;
 		fill_single(di, x, y);
 		ASSERT("Extended QNN init test() succeeds", net->test(&di).ok());
+		if (nc.nonzeroDualCoupling)
+			set_dual_coupling(transition_biases(net->tensorQnn), 4100u + ci);
 
 		std::vector<glades::NNetwork::TensorQNNState::ParamBlock> blocks;
 		net->tensorQnn.collectParams(blocks);
@@ -605,6 +652,14 @@ void QNNExtUnitTest()
 			sym = SYM_O3_IMPROPER;
 		}
 		glades::NNetwork* net = build_net(nc, 1300u + ci, kProbeLr);
+		if (nc.nonzeroDualCoupling)
+		{
+			const std::vector<float> probe = make_input(nc, 499u);
+			const std::vector<float> uncoupled = predict(*net, probe, nc.realOut);
+			set_dual_coupling(transition_biases(net->tensorQnn), 4200u + ci);
+			ASSERT("Dual scalar coupling changes the outputs",
+			       max_abs_diff(uncoupled, predict(*net, probe, nc.realOut)) > 1e-3);
+		}
 		const double err = symmetry_error(*net, nc, sym, 500u + ci);
 		printf("  [symmetry] %-54s max |f(gx) - g f(x)| = %.3e\n", nc.label, err);
 		ASSERT(nc.label, err < tol);
@@ -720,6 +775,11 @@ void QNNExtUnitTest()
 		di.testMatrix = di.trainMatrix;
 		di.testExpectedMatrix = di.trainExpectedMatrix;
 		di.loaded = true;
+		if (nc.nonzeroDualCoupling)
+		{
+			predict(*net, xs[0], nc.realOut); // allocates the parameters
+			set_dual_coupling(transition_biases(net->tensorQnn), 4300u + ci);
+		}
 
 		double before = 0.0;
 		for (unsigned int r = 0u; r < rows; ++r)

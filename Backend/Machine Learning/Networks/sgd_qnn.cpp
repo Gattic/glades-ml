@@ -750,7 +750,8 @@ void glades::NNetwork::SGDHelper_QNN(unsigned int inputRowCounter, int runType)
 				}
 				else if (isPaired)
 				{
-					qnn_ops::pairBackward(&tr.W[0], &tr.gW[0], &tr.gBias[0], pairRule, tr.qIn, tr.qOut, aIn, d,
+					qnn_ops::pairBackward(&tr.W[0], &tr.gW[0], &tr.bias[0], &tr.gBias[0], pairRule, tr.qIn, tr.qOut,
+					                      aIn, &qs.z[t + 1u][outOff], d,
 					                      &qs.eqL[t + 1u][outOff], &qs.eqR[t + 1u][outOff], gA);
 				}
 				else if (tr.rank > 0u)
