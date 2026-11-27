@@ -887,6 +887,107 @@ void QNNExtUnitTest()
 		delete net;
 	}
 
+	// --- Plain dense specialization vs the general row function ---------------
+	// Plain dense networks run a specialization of the row function with every
+	// optional feature compiled out. An identically seeded twin that is pinned
+	// to the general function must end with the same bits in every parameter,
+	// optimizer moment and prediction.
+	for (unsigned int variant = 0u; variant < 4u; ++variant)
+	{
+		const bool so3 = (variant & 1u) != 0u;
+		const bool classify = (variant & 2u) != 0u;
+		const unsigned int realIn = 12u;
+		const unsigned int realOut = classify ? 3u : 4u;
+		const unsigned int rows = 24u;
+
+		glades::NumberInput di;
+		di.trainMatrix = shmea::GMatrix(rows, shmea::GVector<float>(realIn, 0.0f));
+		di.trainExpectedMatrix = shmea::GMatrix(rows, shmea::GVector<float>(realOut, 0.0f));
+		glades::rng::Engine eng;
+		glades::rng::seed_engine(eng, 8700u + variant);
+		for (unsigned int r = 0u; r < rows; ++r)
+		{
+			for (unsigned int c = 0u; c < realIn; ++c)
+				di.trainMatrix[r][c] = glades::rng::uniform_float(eng, -1.0f, 1.0f);
+			if (classify)
+				di.trainExpectedMatrix[r][r % realOut] = 1.0f;
+			else
+				for (unsigned int k = 0u; k < realOut; ++k)
+					di.trainExpectedMatrix[r][k] = glades::rng::uniform_float(eng, -0.8f, 0.8f);
+		}
+		di.testMatrix = di.trainMatrix;
+		di.testExpectedMatrix = di.trainExpectedMatrix;
+		di.loaded = true;
+
+		glades::NNetwork* nets[2] = { NULL, NULL };
+		for (unsigned int general = 0u; general < 2u; ++general)
+		{
+			glades::NNInfo* info = make_info(
+			    "qnn_dense_twin", 0.01f, widths(6u, 5u), glades::GMath::TANH, realOut, glades::GMath::LINEAR, 8,
+			    classify ? glades::OutputLayerInfo::CLASSIFICATION : glades::OutputLayerInfo::REGRESSION);
+			info->setPDropout(0u, 0.25f); // exercises the dropout masks and their scales
+			nets[general] = new glades::NNetwork(info, glades::NNetwork::TYPE_QNN);
+			delete info;
+			nets[general]->setSeed(9700u + variant);
+			glades::TrainingConfig cfg = nets[general]->getTrainingConfig();
+			cfg.optimizer.type = glades::OptimizerConfig::ADAMW;
+			cfg.qnn.layerMode = so3 ? QuaternionConfig::LAYER_SO3_EQUIVARIANT : QuaternionConfig::LAYER_STANDARD;
+			cfg.qnn.activationMode = so3 ? QuaternionConfig::ACT_POLAR_TANH : QuaternionConfig::ACT_SPLIT;
+			cfg.qnn.outputReadout = classify ? QuaternionConfig::READOUT_REAL_PART
+			                                 : QuaternionConfig::READOUT_SPLIT_COMPONENTS;
+			ASSERT("Dense twin setTrainingConfig succeeds", nets[general]->setTrainingConfig(cfg).ok());
+			// The first run allocates the state; the twin is pinned afterwards.
+			ASSERT("Dense twin init test() succeeds", nets[general]->test(&di).ok());
+			ASSERT("Plain dense networks select the specialization", nets[general]->tensorQnn.plainDense);
+			nets[general]->tensorQnn.plainDense = (general == 0u);
+			glades::Terminator term;
+			term.setEpoch(6);
+			ASSERT("Dense twin setTerminator succeeds", nets[general]->setTerminator(term).ok());
+			ASSERT("Dense twin training succeeds", nets[general]->train(&di).ok());
+			ASSERT("Dense twin keeps its row function", nets[general]->tensorQnn.plainDense == (general == 0u));
+		}
+
+		std::vector<glades::NNetwork::TensorQNNState::ParamBlock> denseBlocks, generalBlocks;
+		nets[0]->tensorQnn.collectParams(denseBlocks);
+		nets[1]->tensorQnn.collectParams(generalBlocks);
+		unsigned int mismatches = 0u;
+		unsigned int compared = 0u;
+		for (size_t b = 0u; b < denseBlocks.size(); ++b)
+		{
+			const QuatVec* dense[3] = { denseBlocks[b].w, denseBlocks[b].m, denseBlocks[b].v };
+			const QuatVec* general[3] = { generalBlocks[b].w, generalBlocks[b].m, generalBlocks[b].v };
+			for (unsigned int a = 0u; a < 3u; ++a)
+			{
+				for (size_t i = 0u; i < dense[a]->size(); ++i)
+				{
+					for (unsigned int lane = 0u; lane < 4u; ++lane)
+					{
+						if ((*dense[a])[i].component(lane) != (*general[a])[i].component(lane))
+							++mismatches;
+						++compared;
+					}
+				}
+			}
+		}
+		double maxOutDiff = 0.0;
+		for (unsigned int r = 0u; r < rows; ++r)
+		{
+			std::vector<float> x(realIn, 0.0f);
+			for (unsigned int c = 0u; c < realIn; ++c)
+				x[c] = di.trainMatrix[r][c];
+			const double d = max_abs_diff(predict(*nets[0], x, realOut), predict(*nets[1], x, realOut));
+			if (d > maxOutDiff)
+				maxOutDiff = d;
+		}
+		printf("  [dense] %-9s %-14s %u parameter and moment lanes compared, %u differ, max output diff %.1e\n",
+		       so3 ? "SO(3)" : "standard", classify ? "classification" : "regression", compared, mismatches, maxOutDiff);
+		ASSERT("Dense twin comparison is not vacuous", compared > 500u);
+		ASSERT("Dense specialization and general row function train to identical parameters", mismatches == 0u);
+		ASSERT("Dense specialization and general row function predict identically", maxOutDiff == 0.0);
+		delete nets[0];
+		delete nets[1];
+	}
+
 	// --- CUDA batch path vs CPU path ----------------------------------------
 #ifdef GLADES_HAVE_CUDA
 	if (!glades::gpu::initDevice())

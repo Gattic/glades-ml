@@ -3323,6 +3323,9 @@ bool glades::NNetwork::ensureTensorParametersInitialized()
 	// === QNN (Quaternion Neural Network) ===
 	if (netType == TYPE_QNN)
 	{
+		if (tensorQnn.matches(trainingConfig.qnn, inputSize, outSize, *skeleton))
+			return true;
+
 		std::vector<unsigned int> hidden;
 		hidden.reserve(static_cast<size_t>(H));
 		for (int l = 0; l < H; ++l)
@@ -3330,9 +3333,6 @@ bool glades::NNetwork::ensureTensorParametersInitialized()
 			const int hs = skeleton->getHiddenLayerSize(static_cast<unsigned int>(l));
 			hidden.push_back(hs > 0 ? static_cast<unsigned int>(hs) : 0u);
 		}
-
-		if (tensorQnn.matches(trainingConfig.qnn, inputSize, outSize, hidden))
-			return true;
 
 		std::string layoutErr;
 		if (!tensorQnn.configure(trainingConfig.qnn, inputSize, outSize, hidden, layoutErr))

@@ -198,7 +198,21 @@ inline void zero_span(Quaternion* q, size_t count)
 
 } // namespace
 
-void glades::NNetwork::SGDHelper_QNN(unsigned int inputRowCounter, int runType)
+// One training or test row on the host.
+//
+// `kGeneral == false` is the plain dense engine (TensorQNNState::plainDense
+// and fp32 evaluation): one token, single-quaternion nodes and no species
+// table, low-rank factor, residual, attention, normalization or precision
+// probe. Every flag of those options is then a compile-time `false`, so their
+// per-node tests and two-element node loops are compiled out; the small
+// networks of docs/qnn-vs-dff.md spend a measurable share of their time in
+// them otherwise (docs/qnn-eval-program.md, section 4).
+//
+// The transition kernels of qnn_ops.h are deliberately left to the compiler's
+// inlining heuristics: forcing them into this function gains nothing
+// consistent on small networks and costs wide SO(3) layers 8% to 16%.
+template <bool kGeneral>
+void glades::NNetwork::qnnRunRow(unsigned int inputRowCounter, int runType)
 {
 	using namespace glades::sgd_detail;
 
@@ -206,35 +220,17 @@ void glades::NNetwork::SGDHelper_QNN(unsigned int inputRowCounter, int runType)
 	const unsigned int dataSize = isTrain ? (di ? di->getTrainSize() : 0u) : (di ? di->getTestSize() : 0u);
 	const float gradClip = trainingConfig.perElementGradClip;
 
-	if (!ensureTensorParametersInitialized())
-	{
-		running = false;
-		return;
-	}
-	if (!tensorQnn.initialized || tensorQnn.qSizes.size() < 2u || tensorQnn.T.empty())
-	{
-		lastStatus = NNetworkStatus(NNetworkStatus::INVALID_STATE, "SGDHelper_QNN: tensor state is not initialized");
-		running = false;
-		return;
-	}
-
-	if (isTrain && trainingConfig.qnn.device == QuaternionConfig::DEVICE_CUDA)
-	{
-		SGDHelper_QNN_CudaBatch(inputRowCounter);
-		return;
-	}
-
 	TensorQNNState& qs = tensorQnn;
 	const unsigned int realIn = qs.realInputSize;
 	const unsigned int realOut = qs.realOutSize;
-	const unsigned int tokens = qs.tokenCount;
+	const unsigned int tokens = kGeneral ? qs.tokenCount : 1u;
 	const unsigned int qTok = qs.qSizes[0];
 	const unsigned int qIn = tokens * qTok;
 	const int H = skeleton->numHiddenLayers();
 	const unsigned int numLayers = static_cast<unsigned int>(qs.qSizes.size());
 	const unsigned int lastLayer = numLayers - 1u;
 	const unsigned int lastTransition = static_cast<unsigned int>(qs.T.size() - 1u);
-	const bool perTokenReadout = !qs.pooledReadout();
+	const bool perTokenReadout = kGeneral && !qs.pooledReadout();
 	const unsigned int outTokens = perTokenReadout ? tokens : 1u;
 	const bool pooledOutput = (tokens > 1u) && !perTokenReadout;
 
@@ -242,19 +238,20 @@ void glades::NNetwork::SGDHelper_QNN(unsigned int inputRowCounter, int runType)
 	    (qs.inputPackingMode == static_cast<unsigned int>(QuaternionConfig::PACK_GROUPS_OF_4));
 	const bool isSo3Equivariant =
 	    (qs.layerMode == static_cast<unsigned int>(QuaternionConfig::LAYER_SO3_EQUIVARIANT));
-	const bool isPaired = qs.isPaired();
+	const bool isPaired = kGeneral && qs.isPaired();
 	const bool isBilinear = isSo3Equivariant || isPaired;
 	const qnn_ops::PairRule pairRule = qnn_ops::pairRuleForLayerMode(qs.layerMode);
 	const unsigned int nodeQuats = isPaired ? 2u : 1u;
 	const bool usePolarTanh =
 	    (qs.activationMode == static_cast<unsigned int>(QuaternionConfig::ACT_POLAR_TANH));
-	const bool useNorm = (qs.normMode != static_cast<unsigned int>(QuaternionConfig::NORM_NONE));
+	const bool useNorm = kGeneral && (qs.normMode != static_cast<unsigned int>(QuaternionConfig::NORM_NONE));
+	const bool hasSpecies = kGeneral && (qs.speciesCount > 0u);
 
 	// Inverted dropout masks per quaternion node (layer 0 = input, layers 1..H = hidden),
 	// indexed [layer][token * width + node].
-	std::vector< std::vector<unsigned char> > keepMasks;
+	std::vector< std::vector<unsigned char> >& keepMasks = qs.keepMasks;
 	keepMasks.resize(static_cast<size_t>(H) + 1u);
-	std::vector<float> keepScales;
+	std::vector<float>& keepScales = qs.keepScales;
 	keepScales.assign(keepMasks.size(), 1.0f);
 	{
 		const float pIn = skeleton->getPInput();
@@ -305,56 +302,55 @@ void glades::NNetwork::SGDHelper_QNN(unsigned int inputRowCounter, int runType)
 		return;
 	}
 
-	// Reduced-precision probe (test only): rounded parameter copies and rounded
-	// layer values. Training always runs in fp32.
+	// Reduced-precision probe (test only): rounded parameter copies, viewed
+	// through tp / ap, and rounded layer values. Training always runs in fp32.
 	const unsigned int evalPrecision = isTrain
 	    ? static_cast<unsigned int>(QuaternionConfig::EVAL_FP32)
 	    : static_cast<unsigned int>(trainingConfig.qnn.evalPrecision);
-	const bool lowp = (evalPrecision != static_cast<unsigned int>(QuaternionConfig::EVAL_FP32));
+	const bool lowp = kGeneral && (evalPrecision != static_cast<unsigned int>(QuaternionConfig::EVAL_FP32));
 
-	std::vector<TransitionParams> tp(qs.T.size());
-	std::vector<AttentionParams> ap(qs.attn.size());
+	std::vector<TransitionParams> tp;
+	std::vector<AttentionParams> ap;
 	const Quaternion* speciesTable = data_or_null(qs.speciesW);
 	std::vector< std::vector<Quaternion> > lowpParams;
+	if (lowp)
 	{
-		if (lowp)
+		std::vector<TensorQNNState::ParamBlock> blocks;
+		qs.collectParams(blocks);
+		lowpParams.resize(blocks.size());
+		for (size_t b = 0u; b < blocks.size(); ++b)
 		{
-			std::vector<TensorQNNState::ParamBlock> blocks;
-			qs.collectParams(blocks);
-			lowpParams.resize(blocks.size());
-			for (size_t b = 0u; b < blocks.size(); ++b)
-			{
-				lowpParams[b] = *blocks[b].w;
-				if (!lowpParams[b].empty())
-					round_span(&lowpParams[b][0], lowpParams[b].size(), evalPrecision);
-			}
+			lowpParams[b] = *blocks[b].w;
+			if (!lowpParams[b].empty())
+				round_span(&lowpParams[b][0], lowpParams[b].size(), evalPrecision);
 		}
 		// Same order as TensorQNNState::collectParams.
+		tp.resize(qs.T.size());
+		ap.resize(qs.attn.size());
 		size_t blockIdx = 0u;
 		for (size_t t = 0u; t < qs.T.size(); ++t)
 		{
-			const TensorQNNState::Transition& tr = qs.T[t];
-			tp[t].W = data_or_null(lowp ? lowpParams[blockIdx] : tr.W);
+			tp[t].W = data_or_null(lowpParams[blockIdx]);
 			++blockIdx;
-			tp[t].bias = data_or_null(lowp ? lowpParams[blockIdx] : tr.bias);
+			tp[t].bias = data_or_null(lowpParams[blockIdx]);
 			++blockIdx;
 			tp[t].U = NULL;
-			if (tr.rank > 0u)
+			if (qs.T[t].rank > 0u)
 			{
-				tp[t].U = data_or_null(lowp ? lowpParams[blockIdx] : tr.U);
+				tp[t].U = data_or_null(lowpParams[blockIdx]);
 				++blockIdx;
 			}
 		}
 		for (size_t b = 0u; b < qs.attn.size(); ++b)
 		{
-			ap[b].q = data_or_null(lowp ? lowpParams[blockIdx] : qs.attn[b].q.W);
+			ap[b].q = data_or_null(lowpParams[blockIdx]);
 			++blockIdx;
-			ap[b].k = data_or_null(lowp ? lowpParams[blockIdx] : qs.attn[b].k.W);
+			ap[b].k = data_or_null(lowpParams[blockIdx]);
 			++blockIdx;
-			ap[b].v = data_or_null(lowp ? lowpParams[blockIdx] : qs.attn[b].v.W);
+			ap[b].v = data_or_null(lowpParams[blockIdx]);
 			++blockIdx;
 		}
-		if (lowp && !qs.speciesW.empty())
+		if (!qs.speciesW.empty())
 			speciesTable = data_or_null(lowpParams[blockIdx]);
 	}
 
@@ -386,9 +382,12 @@ void glades::NNetwork::SGDHelper_QNN(unsigned int inputRowCounter, int runType)
 
 		// Species embedding: the real lane of every input quaternion is a species
 		// id replaced by a learned scalar. In token mode id 0 marks padding.
-		for (unsigned int tok = 0u; tok < tokens; ++tok)
-			qs.tokenValid[tok] = 1u;
-		if (qs.speciesCount > 0u)
+		if (kGeneral)
+		{
+			for (unsigned int tok = 0u; tok < tokens; ++tok)
+				qs.tokenValid[tok] = 1u;
+		}
+		if (hasSpecies)
 		{
 			for (unsigned int q = 0u; q < qIn; ++q)
 			{
@@ -452,7 +451,18 @@ void glades::NNetwork::SGDHelper_QNN(unsigned int inputRowCounter, int runType)
 		for (unsigned int t = 0u; t < qs.T.size(); ++t)
 		{
 			const TensorQNNState::Transition& tr = qs.T[t];
-			const TransitionParams& par = tp[t];
+			const bool lowRank = kGeneral && (tr.rank > 0u);
+			TransitionParams par;
+			if (lowp)
+			{
+				par = tp[t];
+			}
+			else
+			{
+				par.W = data_or_null(tr.W);
+				par.bias = data_or_null(tr.bias);
+				par.U = data_or_null(tr.U);
+			}
 			const int actFx = skeleton->getActivationType(t);
 			const float actParam = skeleton->getActivationParam(t);
 			const bool isOutputTransition = (t == lastTransition);
@@ -464,7 +474,7 @@ void glades::NNetwork::SGDHelper_QNN(unsigned int inputRowCounter, int runType)
 			    (dropoutThisLayer && outLayerIdx < keepScales.size()) ? keepScales[outLayerIdx] : 1.0f;
 			// Layers with residual / attention / normalization keep the raw
 			// activation in actOut and finish a[] in the post-op pass below.
-			const bool hasPostOps = !qs.actOut[outLayerIdx].empty();
+			const bool hasPostOps = kGeneral && !qs.actOut[outLayerIdx].empty();
 			const bool pooledInput = isOutputTransition && pooledOutput;
 			const unsigned int rowTokens = isOutputTransition ? outTokens : tokens;
 
@@ -495,7 +505,7 @@ void glades::NNetwork::SGDHelper_QNN(unsigned int inputRowCounter, int runType)
 				Quaternion* eqLOut = isBilinear ? &qs.eqL[outLayerIdx][outOff] : NULL;
 				Quaternion* eqROut = isBilinear ? &qs.eqR[outLayerIdx][outOff] : NULL;
 
-				if (!pooledInput && !qs.tokenValid[tok])
+				if (kGeneral && !pooledInput && !qs.tokenValid[tok])
 				{
 					zero_span(zOut, tr.qOut);
 					zero_span(aOut, tr.qOut);
@@ -515,7 +525,7 @@ void glades::NNetwork::SGDHelper_QNN(unsigned int inputRowCounter, int runType)
 				const Quaternion* nodeIn = aIn;
 				unsigned int nodeInCount = tr.qIn;
 				const Quaternion* nodeW = par.W;
-				if (tr.rank > 0u)
+				if (lowRank)
 				{
 					Quaternion* mid = &qs.lrMid[t][static_cast<size_t>(tok) * tr.rank];
 					for (unsigned int k = 0u; k < tr.rank; ++k)
@@ -648,7 +658,9 @@ void glades::NNetwork::SGDHelper_QNN(unsigned int inputRowCounter, int runType)
 				if (blk.layer != outLayerIdx)
 					continue;
 				qs.attnIn[outLayerIdx] = cur;
-				qnn_ops::attentionForward(ap[b].q, ap[b].k, ap[b].v, isSo3Equivariant,
+				qnn_ops::attentionForward(lowp ? ap[b].q : &blk.q.W[0],
+				                          lowp ? ap[b].k : &blk.k.W[0],
+				                          lowp ? ap[b].v : &blk.v.W[0], isSo3Equivariant,
 				                          tokens, width,
 				                          &qs.attnIn[outLayerIdx][0], &qs.tokenValid[0],
 				                          &blk.Q[0], &blk.K[0], &blk.V[0], &blk.alpha[0],
@@ -716,7 +728,7 @@ void glades::NNetwork::SGDHelper_QNN(unsigned int inputRowCounter, int runType)
 
 		// Unified backward pass through transitions t = lastTransition .. 0:
 		// accumulates parameter gradients and propagates delta[t+1] -> delta[t].
-		std::vector<Quaternion> gradA;    // dL/da[t], all tokens
+		std::vector<Quaternion>& gradA = qs.gradA; // dL/da[t], all tokens
 		std::vector<Quaternion> skipGrad; // residual gradient into a[t] from layer t+1
 		std::vector<Quaternion> gPost;
 		std::vector<Quaternion> gAttn;
@@ -734,7 +746,7 @@ void glades::NNetwork::SGDHelper_QNN(unsigned int inputRowCounter, int runType)
 
 			for (unsigned int tok = 0u; tok < rowTokens; ++tok)
 			{
-				if (!pooledInput && !qs.tokenValid[tok])
+				if (kGeneral && !pooledInput && !qs.tokenValid[tok])
 					continue;
 				const size_t outOff = static_cast<size_t>(tok) * tr.qOut;
 				const Quaternion* aIn = pooledInput ? &qs.pooled[0]
@@ -754,7 +766,7 @@ void glades::NNetwork::SGDHelper_QNN(unsigned int inputRowCounter, int runType)
 					                      aIn, &qs.z[t + 1u][outOff], d,
 					                      &qs.eqL[t + 1u][outOff], &qs.eqR[t + 1u][outOff], gA);
 				}
-				else if (tr.rank > 0u)
+				else if (kGeneral && tr.rank > 0u)
 				{
 					gradMid.assign(tr.rank, Quaternion::zero());
 					qnn_ops::standardBackward(&tr.U[0], &tr.gU[0], &tr.gBias[0], tr.rank, tr.qOut,
@@ -779,7 +791,7 @@ void glades::NNetwork::SGDHelper_QNN(unsigned int inputRowCounter, int runType)
 						gA[c] = qs.pooledGrad[c] * invValid;
 				}
 			}
-			if (!skipGrad.empty())
+			if (kGeneral && !skipGrad.empty())
 			{
 				for (size_t i = 0u; i < gradA.size(); ++i)
 					gradA[i] += skipGrad[i];
@@ -795,7 +807,7 @@ void glades::NNetwork::SGDHelper_QNN(unsigned int inputRowCounter, int runType)
 				const float invSc = (sc != 1.0f) ? (1.0f / sc) : 1.0f;
 				const unsigned int width = qs.qSizes[l];
 				const size_t count = static_cast<size_t>(tokens) * width;
-				const bool hasPostOps = !qs.actOut[l].empty();
+				const bool hasPostOps = kGeneral && !qs.actOut[l].empty();
 
 				// gAct is dL/d(activation output). Without post-ops it is gradA and
 				// the dropout scale is still pending (scAct); with post-ops the
@@ -844,7 +856,7 @@ void glades::NNetwork::SGDHelper_QNN(unsigned int inputRowCounter, int runType)
 				for (size_t n = 0u; n < count; n += nodeQuats)
 				{
 					if ((l < keepMasks.size() && n < keepMasks[l].size() && keepMasks[l][n] == 0u) ||
-					    !qs.tokenValid[n / width])
+					    (kGeneral && !qs.tokenValid[n / width]))
 					{
 						for (unsigned int c = 0u; c < nodeQuats; ++c)
 							qs.delta[l][n + c] = Quaternion::zero();
@@ -923,7 +935,7 @@ void glades::NNetwork::SGDHelper_QNN(unsigned int inputRowCounter, int runType)
 					qs.delta[0][n] = gradIn;
 				}
 				// The species table feeds the real lane of every valid input quaternion.
-				if (qs.speciesCount > 0u)
+				if (hasSpecies)
 				{
 					for (unsigned int n = 0u; n < qIn; ++n)
 					{
@@ -959,6 +971,35 @@ void glades::NNetwork::SGDHelper_QNN(unsigned int inputRowCounter, int runType)
 	}
 }
 
+void glades::NNetwork::SGDHelper_QNN(unsigned int inputRowCounter, int runType)
+{
+	const bool isTrain = (runType == RUN_TRAIN);
+
+	if (!ensureTensorParametersInitialized())
+	{
+		running = false;
+		return;
+	}
+	if (!tensorQnn.initialized || tensorQnn.qSizes.size() < 2u || tensorQnn.T.empty())
+	{
+		lastStatus = NNetworkStatus(NNetworkStatus::INVALID_STATE, "SGDHelper_QNN: tensor state is not initialized");
+		running = false;
+		return;
+	}
+
+	if (isTrain && trainingConfig.qnn.device == QuaternionConfig::DEVICE_CUDA)
+	{
+		SGDHelper_QNN_CudaBatch(inputRowCounter);
+		return;
+	}
+
+	const bool precisionProbe = !isTrain && (trainingConfig.qnn.evalPrecision != QuaternionConfig::EVAL_FP32);
+	if (tensorQnn.plainDense && !precisionProbe)
+		qnnRunRow<false>(inputRowCounter, runType);
+	else
+		qnnRunRow<true>(inputRowCounter, runType);
+}
+
 // Readout quaternion outputs -> real scalar vector outReadout[0..realOut-1].
 bool glades::NNetwork::qnnReadout(bool useSoftmax)
 {
@@ -981,9 +1022,10 @@ bool glades::NNetwork::qnnReadout(bool useSoftmax)
 
 	if (useSoftmax)
 	{
-		std::vector<float> outLogits(realOut, 0.0f);
+		std::vector<float>& outLogits = qs.softmaxLogits;
+		outLogits.assign(realOut, 0.0f);
 		decode_outputs(&qs.z[lastLayer][0], qOutWidth, readoutMode, readoutStride, &outLogits[0], realOut);
-		std::vector<float> outProbs;
+		std::vector<float>& outProbs = qs.softmaxProbs;
 		softmax_stable(outLogits, outProbs);
 		for (unsigned int k = 0u; k < realOut; ++k)
 		{
@@ -1136,37 +1178,41 @@ bool glades::NNetwork::qnnOutputDeltas(const float* yData, unsigned int ySize, Q
 	for (unsigned int m = 0u; m < outTokens * qOutWidth; ++m)
 		outDelta[m] = Quaternion::zero();
 
-	for (unsigned int k = 0u; k < realOut; ++k)
+	for (unsigned int tok = 0u; tok < outTokens; ++tok)
 	{
-		const float pred = qs.outReadout[k];
-		const float expv = (yData && (k < ySize)) ? yData[k] : 0.0f;
-		float dL_dz = 0.0f;
-		if (useSoftmax)
+		for (unsigned int slot = 0u; slot < realPerToken; ++slot)
 		{
-			dL_dz = clipf_maybe(pred - expv, gradClip);
-		}
-		else if ((costFx == GMath::CLASSIFICATION) && (outActFx == GMath::SIGMOID || outActFx == GMath::SIGMOIDP))
-		{
-			dL_dz = clipf_maybe(pred - expv, gradClip);
-		}
-		else
-		{
-			const float dCost_dA = GMath::costErrDer(expv, pred, costFx);
-			const float dA_dZ = GMath::activationErrDer(pred, outActFx, outActParam);
-			dL_dz = clipf_maybe(dCost_dA * dA_dZ, gradClip);
-		}
+			const unsigned int k = (tok * realPerToken) + slot;
+			const float pred = qs.outReadout[k];
+			const float expv = (yData && (k < ySize)) ? yData[k] : 0.0f;
+			float dL_dz = 0.0f;
+			if (useSoftmax)
+			{
+				dL_dz = clipf_maybe(pred - expv, gradClip);
+			}
+			else if ((costFx == GMath::CLASSIFICATION) && (outActFx == GMath::SIGMOID || outActFx == GMath::SIGMOIDP))
+			{
+				dL_dz = clipf_maybe(pred - expv, gradClip);
+			}
+			else
+			{
+				const float dCost_dA = GMath::costErrDer(expv, pred, costFx);
+				const float dA_dZ = GMath::activationErrDer(pred, outActFx, outActParam);
+				dL_dz = clipf_maybe(dCost_dA * dA_dZ, gradClip);
+			}
 
-		if (!is_finite(dL_dz))
-		{
-			lastStatus = NNetworkStatus(NNetworkStatus::INTERNAL_ERROR, "SGDHelper_QNN: non-finite output delta detected (NaN/Inf)");
-			running = false;
-			return false;
-		}
+			if (!is_finite(dL_dz))
+			{
+				lastStatus = NNetworkStatus(NNetworkStatus::INTERNAL_ERROR, "SGDHelper_QNN: non-finite output delta detected (NaN/Inf)");
+				running = false;
+				return false;
+			}
 
-		unsigned int qIdx = 0u;
-		unsigned int lane = 0u;
-		quaternionReadoutSlot(k % realPerToken, readoutMode, qIdx, lane);
-		outDelta[static_cast<size_t>(k / realPerToken) * qOutWidth + (qIdx * readoutStride)].setComponent(lane, dL_dz);
+			unsigned int qIdx = 0u;
+			unsigned int lane = 0u;
+			quaternionReadoutSlot(slot, readoutMode, qIdx, lane);
+			outDelta[static_cast<size_t>(tok) * qOutWidth + (qIdx * readoutStride)].setComponent(lane, dL_dz);
+		}
 	}
 	return true;
 }

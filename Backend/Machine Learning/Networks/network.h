@@ -1150,6 +1150,10 @@ private:
 		unsigned int tokenCount;      // >= 1; 1 = dense network
 		unsigned int attentionBlocks;
 		unsigned int tokenReadoutMode;
+		// Set by configure(): one token, single-quaternion nodes, full-rank
+		// transitions and no species table, residual, attention or
+		// normalization. Such networks run the specialized row function.
+		bool plainDense;
 		// Per-token quaternion layer widths: [Q_tok, H_1, ..., H_L, Q_out].
 		// Q_out is per token for TOKEN_READOUT_PER_TOKEN, otherwise for the row.
 		std::vector<unsigned int> qSizes;
@@ -1253,6 +1257,15 @@ private:
 		std::vector<unsigned int> speciesIds;
 		// Training rows waiting for the next device batch (DEVICE_CUDA).
 		std::vector<unsigned int> cudaPendingRows;
+		// Row scratch that is refilled for every row and kept so that the
+		// refill does not allocate: inverted dropout masks per quaternion node
+		// (layer 0 = input, layers 1..H = hidden) with their scales, dL/da of
+		// the transition being backpropagated, and the softmax buffers.
+		std::vector< std::vector<unsigned char> > keepMasks;
+		std::vector<float> keepScales;
+		std::vector<Quaternion> gradA;
+		std::vector<float> softmaxLogits;
+		std::vector<float> softmaxProbs;
 
 		// Scalar output readout buffer (length realOutSize)
 		std::vector<float> outReadout;
@@ -1275,6 +1288,7 @@ private:
 		      tokenCount(1u),
 		      attentionBlocks(0u),
 		      tokenReadoutMode(0u),
+		      plainDense(false),
 		      batchCount(0u),
 		      optimizerStep(0ULL)
 		{
@@ -1291,11 +1305,13 @@ private:
 		               const std::vector<unsigned int>& hidden,
 		               std::string& err);
 
-		// True when the state was configured for exactly this shape.
+		// True when the state was configured for exactly this shape, with the
+		// hidden layer sizes of `skeleton`. Runs for every row, so it does not
+		// allocate.
 		bool matches(const QuaternionConfig& cfg,
 		             unsigned int realIn,
 		             unsigned int realOut,
-		             const std::vector<unsigned int>& hidden) const;
+		             const NNInfo& skeleton) const;
 
 		// Every trainable array in a fixed order: per transition W, bias, [U];
 		// then per attention block q, k, v; then the species table.
@@ -2224,6 +2240,8 @@ private:
 	void SGDHelper_TRANSFORMER(unsigned int inputRowCounter, int runType);
 	void SGDHelper_CNN(unsigned int inputRowCounter, int runType);
 	void SGDHelper_QNN(unsigned int inputRowCounter, int runType);
+	// One row on the host; kGeneral == false is the plain dense specialization.
+	template <bool kGeneral> void qnnRunRow(unsigned int inputRowCounter, int runType);
 	// TYPE_QNN stages shared by the per-sample CPU path and the batched CUDA path.
 	bool qnnReadout(bool useSoftmax);
 	bool qnnRecordOutputs(const float* yData, unsigned int ySize, unsigned int dataSize);

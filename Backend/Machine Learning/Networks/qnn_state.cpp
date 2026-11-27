@@ -10,6 +10,15 @@ using namespace glades;
 
 namespace {
 
+// Token layout and the per-token widths of the input and output layers.
+struct QnnEnds
+{
+	unsigned int tokens;
+	bool perToken;
+	unsigned int qIn;
+	unsigned int qOut;
+};
+
 struct QnnLayout
 {
 	unsigned int tokens;
@@ -17,18 +26,14 @@ struct QnnLayout
 	std::vector<unsigned int> sizes;
 };
 
-bool derive_layout(const QuaternionConfig& cfg,
-                   unsigned int realIn,
-                   unsigned int realOut,
-                   const std::vector<unsigned int>& hidden,
-                   QnnLayout& out,
-                   std::string& err)
+// Returns NULL on success, else the reason. Does not allocate.
+const char* derive_ends(const QuaternionConfig& cfg,
+                        unsigned int realIn,
+                        unsigned int realOut,
+                        QnnEnds& out)
 {
 	if (realIn == 0u || realOut == 0u)
-	{
-		err = "invalid QNN input/output size (0)";
-		return false;
-	}
+		return "invalid QNN input/output size (0)";
 
 	const QuaternionInputPackingMode pack = static_cast<QuaternionInputPackingMode>(cfg.inputPacking);
 	const QuaternionOutputReadoutMode readout = static_cast<QuaternionOutputReadoutMode>(cfg.outputReadout);
@@ -39,24 +44,18 @@ bool derive_layout(const QuaternionConfig& cfg,
 
 	const unsigned int qInTotal = quaternionInputCount(realIn, pack);
 	if ((qInTotal % out.tokens) != 0u)
-	{
-		err = "QNN input quaternion count is not divisible by tokenCount";
-		return false;
-	}
+		return "QNN input quaternion count is not divisible by tokenCount";
+	out.qIn = qInTotal / out.tokens;
 
-	unsigned int qOut = 0u;
 	if (out.perToken)
 	{
 		if ((realOut % out.tokens) != 0u)
-		{
-			err = "QNN output size is not divisible by tokenCount for per-token readout";
-			return false;
-		}
-		qOut = quaternionOutputCount(realOut / out.tokens, readout);
+			return "QNN output size is not divisible by tokenCount for per-token readout";
+		out.qOut = quaternionOutputCount(realOut / out.tokens, readout);
 	}
 	else
 	{
-		qOut = quaternionOutputCount(realOut, readout);
+		out.qOut = quaternionOutputCount(realOut, readout);
 	}
 	// Paired nodes are two quaternions. The real-part readout takes one
 	// invariant scalar per node (the real lane of its first quaternion); the
@@ -64,17 +63,37 @@ bool derive_layout(const QuaternionConfig& cfg,
 	if (paired)
 	{
 		if (readout == QUAT_READOUT_REAL_PART)
-			qOut *= 2u;
+			out.qOut *= 2u;
 		else
-			qOut += (qOut & 1u);
+			out.qOut += (out.qOut & 1u);
 	}
+	return NULL;
+}
+
+bool derive_layout(const QuaternionConfig& cfg,
+                   unsigned int realIn,
+                   unsigned int realOut,
+                   const std::vector<unsigned int>& hidden,
+                   QnnLayout& out,
+                   std::string& err)
+{
+	QnnEnds ends;
+	const char* endsErr = derive_ends(cfg, realIn, realOut, ends);
+	if (endsErr != NULL)
+	{
+		err = endsErr;
+		return false;
+	}
+	const bool paired = quaternionLayerModeIsPaired(static_cast<unsigned int>(cfg.layerMode));
+	out.tokens = ends.tokens;
+	out.perToken = ends.perToken;
 
 	out.sizes.clear();
 	out.sizes.reserve(hidden.size() + 2u);
-	out.sizes.push_back(qInTotal / out.tokens);
+	out.sizes.push_back(ends.qIn);
 	for (size_t l = 0u; l < hidden.size(); ++l)
 		out.sizes.push_back(hidden[l]);
-	out.sizes.push_back(qOut);
+	out.sizes.push_back(ends.qOut);
 
 	for (size_t i = 0u; i < out.sizes.size(); ++i)
 	{
@@ -151,6 +170,7 @@ void NNetwork::TensorQNNState::reset()
 	tokenCount = 1u;
 	attentionBlocks = 0u;
 	tokenReadoutMode = 0u;
+	plainDense = false;
 	qSizes.clear();
 	T.clear();
 	attn.clear();
@@ -172,6 +192,11 @@ void NNetwork::TensorQNNState::reset()
 	tokenValid.clear();
 	speciesIds.clear();
 	cudaPendingRows.clear();
+	keepMasks.clear();
+	keepScales.clear();
+	gradA.clear();
+	softmaxLogits.clear();
+	softmaxProbs.clear();
 	outReadout.clear();
 	batchCount = 0u;
 	optimizerStep = 0ULL;
@@ -198,16 +223,26 @@ const NNetwork::TensorQNNState::AttentionBlock* NNetwork::TensorQNNState::attent
 bool NNetwork::TensorQNNState::matches(const QuaternionConfig& cfg,
                                        unsigned int realIn,
                                        unsigned int realOut,
-                                       const std::vector<unsigned int>& hidden) const
+                                       const NNInfo& skeleton) const
 {
 	if (!initialized)
 		return false;
-	QnnLayout layout;
-	std::string err;
-	if (!derive_layout(cfg, realIn, realOut, hidden, layout, err))
+	// The remaining checks of derive_layout depend only on values compared
+	// below, and the stored ones passed them in configure().
+	QnnEnds ends;
+	if (derive_ends(cfg, realIn, realOut, ends) != NULL)
 		return false;
-	return qSizes == layout.sizes &&
-	       realInputSize == realIn &&
+	const int hiddenLayers = skeleton.numHiddenLayers();
+	if (hiddenLayers < 0 || qSizes.size() != static_cast<size_t>(hiddenLayers) + 2u ||
+	    qSizes[0] != ends.qIn || qSizes.back() != ends.qOut)
+		return false;
+	for (int l = 0; l < hiddenLayers; ++l)
+	{
+		const int width = skeleton.getHiddenLayerSize(static_cast<unsigned int>(l));
+		if (qSizes[static_cast<size_t>(l) + 1u] != (width > 0 ? static_cast<unsigned int>(width) : 0u))
+			return false;
+	}
+	return realInputSize == realIn &&
 	       realOutSize == realOut &&
 	       inputPackingMode == static_cast<unsigned int>(cfg.inputPacking) &&
 	       outputReadoutMode == static_cast<unsigned int>(cfg.outputReadout) &&
@@ -217,11 +252,11 @@ bool NNetwork::TensorQNNState::matches(const QuaternionConfig& cfg,
 	       residual == (cfg.residual ? 1u : 0u) &&
 	       lowRank == cfg.lowRank &&
 	       speciesCount == cfg.speciesCount &&
-	       tokenCount == layout.tokens &&
+	       tokenCount == ends.tokens &&
 	       attentionBlocks == cfg.attentionBlocks &&
 	       tokenReadoutMode == static_cast<unsigned int>(
-	                               layout.perToken ? QuaternionConfig::TOKEN_READOUT_PER_TOKEN
-	                                               : QuaternionConfig::TOKEN_READOUT_POOLED_MEAN);
+	                               ends.perToken ? QuaternionConfig::TOKEN_READOUT_PER_TOKEN
+	                                             : QuaternionConfig::TOKEN_READOUT_POOLED_MEAN);
 }
 
 bool NNetwork::TensorQNNState::configure(const QuaternionConfig& cfg,
@@ -358,6 +393,12 @@ bool NNetwork::TensorQNNState::configure(const QuaternionConfig& cfg,
 	speciesIds.assign(tokens * static_cast<size_t>(qSizes[0]), 0u);
 	outReadout.assign(realOut, 0.0f);
 
+	plainDense = (tokenCount == 1u) && !paired && speciesW.empty() && attn.empty();
+	for (size_t t = 0u; t < numTransitions; ++t)
+		plainDense = plainDense && (T[t].rank == 0u);
+	for (size_t li = 0u; li < numLayers; ++li)
+		plainDense = plainDense && actOut[li].empty();
+
 	batchCount = 0u;
 	optimizerStep = 0ULL;
 	return true;
@@ -366,6 +407,7 @@ bool NNetwork::TensorQNNState::configure(const QuaternionConfig& cfg,
 void NNetwork::TensorQNNState::collectParams(std::vector<ParamBlock>& out)
 {
 	out.clear();
+	out.reserve((T.size() * 3u) + (attn.size() * 3u) + 1u);
 	for (size_t t = 0u; t < T.size(); ++t)
 	{
 		Transition& tr = T[t];
