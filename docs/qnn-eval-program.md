@@ -827,9 +827,13 @@ the machine was not slower. Strict floating-point contraction on its own
 costs a median `+2.1%`.
 
 These figures come from one benchmark run per engine and are not part of the
-snapshot. The cause was not isolated; the refactored per-sample path makes a
-few more small allocations than the old one and calls its kernels through
-more general control flow. The regression is open.
+snapshot. A sampling profile of one Tier 2 configuration (`mol_pes_id`,
+standard split network) on both engines puts the extra training time in the
+engine's own code: kernels that the previous engine had inlined into a single
+function now run as separate functions, which take about a quarter of the
+engine's samples, while time in the allocator, in libm and in result
+recording is unchanged. That is one configuration and two runs per engine,
+so it shows where to look, not what the fix is. The regression is open.
 
 ## Deviations from the plan
 
