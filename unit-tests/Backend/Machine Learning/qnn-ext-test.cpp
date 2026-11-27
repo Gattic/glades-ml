@@ -36,10 +36,12 @@ glades::NNInfo* make_info(const char* name,
                           const std::vector<unsigned int>& hidden,
                           int hiddenAct,
                           unsigned int realOut,
-                          int outAct)
+                          int outAct,
+                          int batchSize = 1,
+                          int outType = glades::OutputLayerInfo::REGRESSION)
 {
 	shmea::GPointer<glades::InputLayerInfo> in(new glades::InputLayerInfo(
-	    1, lr, 0.0f, 0.0f, 0.0f, 0.0f, hiddenAct, 1.0f));
+	    batchSize, lr, 0.0f, 0.0f, 0.0f, 0.0f, hiddenAct, 1.0f));
 	std::vector< shmea::GPointer<glades::HiddenLayerInfo> > layers;
 	for (size_t i = 0u; i < hidden.size(); ++i)
 	{
@@ -48,7 +50,7 @@ glades::NNInfo* make_info(const char* name,
 		    static_cast<int>(hidden[i]), lr, 0.0f, 0.0f, 0.0f, 0.0f, act, 1.0f)));
 	}
 	shmea::GPointer<glades::OutputLayerInfo> out(new glades::OutputLayerInfo(
-	    static_cast<int>(realOut), glades::OutputLayerInfo::REGRESSION));
+	    static_cast<int>(realOut), outType));
 	return new glades::NNInfo(shmea::GString(name), in, layers, out);
 }
 
@@ -305,13 +307,8 @@ std::vector<float> act_on_output(const std::vector<float>& y,
 		}
 		return out;
 	}
-	// Real-part readout: invariant scalars, except the Cl(3,0) pseudoscalars
-	// (real lane of every second quaternion), which change sign under parity.
-	if (sym == SYM_O3_IMPROPER)
-	{
-		for (size_t k = 1u; k < y.size(); k += 2u)
-			out[k] = -out[k];
-	}
+	// Real-part readout: invariant scalars in every mode (one per node for the
+	// paired modes).
 	return out;
 }
 
@@ -614,22 +611,42 @@ void QNNExtUnitTest()
 		delete net;
 	}
 
-	// Cl(3,0) real-part readout: (scalar, pseudoscalar). A mirror image keeps
-	// the scalar exactly and flips the pseudoscalar exactly.
+	// Cl(3,0) outputs under parity. Split readout: the pseudoscalar (real lane of
+	// the second quaternion) flips sign exactly. Real-part readout: one
+	// invariant scalar per node, exactly unchanged by a mirror image.
 	{
 		NetCase nc;
-		nc.label = "Cl(3,0) scalar / pseudoscalar readout";
+		nc.label = "Cl(3,0) split readout (scalar, bivector | pseudoscalar, vector)";
 		nc.hidden = widths(4u, 4u);
 		nc.realIn = 16u;
-		nc.realOut = 2u;
+		nc.realOut = 8u;
 		nc.qnn.layerMode = QuaternionConfig::LAYER_CL3_EQUIVARIANT;
 		nc.qnn.activationMode = QuaternionConfig::ACT_POLAR_TANH;
+		nc.qnn.outputReadout = QuaternionConfig::READOUT_SPLIT_COMPONENTS;
 		glades::NNetwork* net = build_net(nc, 2100u, kProbeLr);
 		const double err = symmetry_error(*net, nc, SYM_O3_IMPROPER, 610u);
 		const std::vector<float> out = predict(*net, make_input(nc, 611u), nc.realOut);
-		printf("  [symmetry] %-54s max err = %.3e, pseudoscalar = %.4f\n", nc.label, err, out[1]);
-		ASSERT("Cl(3,0) scalar is parity-even and pseudoscalar parity-odd", err < 5e-5);
-		ASSERT("Cl(3,0) pseudoscalar output is chirality-sensitive", fabsf(out[1]) > 1e-4f);
+		printf("  [symmetry] %-54s max err = %.3e, pseudoscalar = %.4f\n", nc.label, err, out[4]);
+		ASSERT("Cl(3,0) pseudoscalar is parity-odd and the scalar parity-even", err < 5e-5);
+		ASSERT("Cl(3,0) pseudoscalar output is chirality-sensitive", fabsf(out[4]) > 1e-4f);
+		delete net;
+
+		nc.label = "Cl(3,0) real-part readout (three invariant scalars)";
+		nc.realOut = 3u;
+		nc.qnn.outputReadout = QuaternionConfig::READOUT_REAL_PART;
+		net = build_net(nc, 2101u, kProbeLr);
+		const double errReal = symmetry_error(*net, nc, SYM_O3_IMPROPER, 612u);
+		printf("  [symmetry] %-54s max err = %.3e\n", nc.label, errReal);
+		ASSERT("Cl(3,0) real-part outputs are O(3)-invariant", errReal < 5e-5);
+		ASSERT("Paired real-part readout uses one node per output", net->tensorQnn.qSizes.back() == 6u);
+		delete net;
+
+		nc.label = "dual-quaternion real-part readout (three invariant scalars)";
+		nc.qnn.layerMode = QuaternionConfig::LAYER_SE3_DUAL_EQUIVARIANT;
+		net = build_net(nc, 2102u, kProbeLr);
+		const double errDual = symmetry_error(*net, nc, SYM_SE3_ADJOINT, 613u);
+		printf("  [symmetry] %-54s max err = %.3e\n", nc.label, errDual);
+		ASSERT("Dual-quaternion real-part outputs are SE(3)-invariant", errDual < 5e-4);
 		delete net;
 	}
 
@@ -809,6 +826,103 @@ void QNNExtUnitTest()
 		ASSERT("lowRank requires LAYER_STANDARD", !net->test(&di).ok());
 		delete net;
 	}
+
+	// --- CUDA batch path vs CPU path ----------------------------------------
+#ifdef GLADES_HAVE_CUDA
+	if (!glades::gpu::initDevice())
+	{
+		printf("  [cuda] no CUDA device visible: batch-path parity test skipped\n");
+	}
+	else
+	{
+		for (unsigned int variant = 0u; variant < 4u; ++variant)
+		{
+			const bool so3 = (variant & 1u) != 0u;
+			const bool classify = (variant & 2u) != 0u;
+			const unsigned int realIn = 12u;
+			const unsigned int realOut = classify ? 3u : 4u;
+			const unsigned int rows = 40u;
+
+			glades::NumberInput di;
+			di.trainMatrix = shmea::GMatrix(rows, shmea::GVector<float>(realIn, 0.0f));
+			di.trainExpectedMatrix = shmea::GMatrix(rows, shmea::GVector<float>(realOut, 0.0f));
+			glades::rng::Engine eng;
+			glades::rng::seed_engine(eng, 8800u + variant);
+			for (unsigned int r = 0u; r < rows; ++r)
+			{
+				for (unsigned int c = 0u; c < realIn; ++c)
+					di.trainMatrix[r][c] = glades::rng::uniform_float(eng, -1.0f, 1.0f);
+				if (classify)
+					di.trainExpectedMatrix[r][r % realOut] = 1.0f;
+				else
+					for (unsigned int k = 0u; k < realOut; ++k)
+						di.trainExpectedMatrix[r][k] = glades::rng::uniform_float(eng, -0.8f, 0.8f);
+			}
+			di.testMatrix = di.trainMatrix;
+			di.testExpectedMatrix = di.trainExpectedMatrix;
+			di.loaded = true;
+
+			// Batch 16 over 40 rows also exercises the short final batch.
+			glades::NNetwork* nets[2] = { NULL, NULL };
+			for (unsigned int device = 0u; device < 2u; ++device)
+			{
+				glades::NNInfo* info = make_info(
+				    "qnn_cuda_parity", 0.01f, widths(6u, 5u), glades::GMath::TANH, realOut, glades::GMath::LINEAR, 16,
+				    classify ? glades::OutputLayerInfo::CLASSIFICATION : glades::OutputLayerInfo::REGRESSION);
+				nets[device] = new glades::NNetwork(info, glades::NNetwork::TYPE_QNN);
+				delete info;
+				nets[device]->setSeed(9900u + variant);
+				glades::TrainingConfig cfg = nets[device]->getTrainingConfig();
+				cfg.optimizer.type = glades::OptimizerConfig::ADAMW;
+				cfg.qnn.layerMode = so3 ? QuaternionConfig::LAYER_SO3_EQUIVARIANT : QuaternionConfig::LAYER_STANDARD;
+				cfg.qnn.activationMode = so3 ? QuaternionConfig::ACT_POLAR_TANH : QuaternionConfig::ACT_SPLIT;
+				cfg.qnn.outputReadout = classify ? QuaternionConfig::READOUT_REAL_PART
+				                                 : QuaternionConfig::READOUT_SPLIT_COMPONENTS;
+				cfg.qnn.device = (device == 1u) ? QuaternionConfig::DEVICE_CUDA : QuaternionConfig::DEVICE_CPU;
+				ASSERT("CUDA parity setTrainingConfig succeeds", nets[device]->setTrainingConfig(cfg).ok());
+				glades::Terminator term;
+				term.setEpoch(6);
+				ASSERT("CUDA parity setTerminator succeeds", nets[device]->setTerminator(term).ok());
+				ASSERT("CUDA parity training succeeds", nets[device]->train(&di).ok());
+			}
+
+			std::vector<glades::NNetwork::TensorQNNState::ParamBlock> cpuBlocks, gpuBlocks;
+			nets[0]->tensorQnn.collectParams(cpuBlocks);
+			nets[1]->tensorQnn.collectParams(gpuBlocks);
+			double maxDiff = 0.0;
+			double maxWeight = 0.0;
+			for (size_t b = 0u; b < cpuBlocks.size(); ++b)
+			{
+				for (size_t i = 0u; i < cpuBlocks[b].w->size(); ++i)
+				{
+					const double d = static_cast<double>(((*cpuBlocks[b].w)[i] - (*gpuBlocks[b].w)[i]).norm());
+					const double w = static_cast<double>((*cpuBlocks[b].w)[i].norm());
+					if (d > maxDiff) maxDiff = d;
+					if (w > maxWeight) maxWeight = w;
+				}
+			}
+			printf("  [cuda] %-9s %-14s max |W_cpu - W_cuda| = %.3e (max |W| = %.3f)\n",
+			       so3 ? "SO(3)" : "standard", classify ? "classification" : "regression", maxDiff, maxWeight);
+			ASSERT("CUDA batch path matches the CPU path after training", maxDiff < 5e-4);
+			delete nets[0];
+			delete nets[1];
+		}
+
+		// Unsupported options are rejected instead of silently ignored.
+		NetCase bad = cases[0];
+		glades::NNetwork* net = build_net(bad, 77u, kProbeLr);
+		glades::TrainingConfig cfg = net->getTrainingConfig();
+		cfg.qnn.device = QuaternionConfig::DEVICE_CUDA;
+		ASSERT("CUDA rejection setTrainingConfig succeeds", net->setTrainingConfig(cfg).ok());
+		glades::NumberInput di;
+		fill_single(di, make_input(bad, 5u), make_target(bad.realOut, 6u));
+		glades::Terminator term;
+		term.setEpoch(1);
+		ASSERT("CUDA rejection setTerminator succeeds", net->setTerminator(term).ok());
+		ASSERT("DEVICE_CUDA rejects normalized / residual networks", !net->train(&di).ok());
+		delete net;
+	}
+#endif
 
 	printf("[PASS] Extended QNN engine tests complete.\n");
 }

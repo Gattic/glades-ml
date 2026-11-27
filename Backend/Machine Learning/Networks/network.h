@@ -37,6 +37,7 @@
 #include "transformer_types.h"
 #include "aligned_allocator.h"
 #include "cuda/gpu_dispatch.h"
+#include "cuda/gpu_qnn.h"
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -1250,6 +1251,8 @@ private:
 		std::vector<Quaternion> pooledGrad;
 		std::vector<unsigned char> tokenValid;
 		std::vector<unsigned int> speciesIds;
+		// Training rows waiting for the next device batch (DEVICE_CUDA).
+		std::vector<unsigned int> cudaPendingRows;
 
 		// Scalar output readout buffer (length realOutSize)
 		std::vector<float> outReadout;
@@ -1308,6 +1311,8 @@ private:
 	};
 
 	TensorQNNState tensorQnn;
+	// Device buffers of the batched CUDA path; created on first use.
+	gpu::GpuQnnState* gpuQnnState;
 
 	// === Transposed-convolution (deconv) generator state ===
 	struct TensorDeconvState
@@ -2219,6 +2224,12 @@ private:
 	void SGDHelper_TRANSFORMER(unsigned int inputRowCounter, int runType);
 	void SGDHelper_CNN(unsigned int inputRowCounter, int runType);
 	void SGDHelper_QNN(unsigned int inputRowCounter, int runType);
+	// TYPE_QNN stages shared by the per-sample CPU path and the batched CUDA path.
+	bool qnnReadout(bool useSoftmax);
+	bool qnnRecordOutputs(const float* yData, unsigned int ySize, unsigned int dataSize);
+	bool qnnOutputDeltas(const float* yData, unsigned int ySize, Quaternion* outDelta);
+	bool qnnApplyUpdate();
+	void SGDHelper_QNN_CudaBatch(unsigned int inputRowCounter);
 
 	// Transformer SGD sub-functions (split from SGDHelper_TRANSFORMER for readability).
 	// The config struct bundles per-epoch derived values so the extracted methods

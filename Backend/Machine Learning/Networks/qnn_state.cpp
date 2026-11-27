@@ -58,9 +58,16 @@ bool derive_layout(const QuaternionConfig& cfg,
 	{
 		qOut = quaternionOutputCount(realOut, readout);
 	}
-	// Paired nodes are two quaternions; an odd readout leaves one lane pair unused.
+	// Paired nodes are two quaternions. The real-part readout takes one
+	// invariant scalar per node (the real lane of its first quaternion); the
+	// other readouts address quaternions, and an odd count leaves one unused.
 	if (paired)
-		qOut += (qOut & 1u);
+	{
+		if (readout == QUAT_READOUT_REAL_PART)
+			qOut *= 2u;
+		else
+			qOut += (qOut & 1u);
+	}
 
 	out.sizes.clear();
 	out.sizes.reserve(hidden.size() + 2u);
@@ -164,6 +171,7 @@ void NNetwork::TensorQNNState::reset()
 	pooledGrad.clear();
 	tokenValid.clear();
 	speciesIds.clear();
+	cudaPendingRows.clear();
 	outReadout.clear();
 	batchCount = 0u;
 	optimizerStep = 0ULL;

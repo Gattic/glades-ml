@@ -175,6 +175,21 @@ inline void round_span(Quaternion* q, size_t count, unsigned int precision)
 	}
 }
 
+// Reads the real outputs of one row. `stride` is 2 for the real-part readout
+// of the paired layer modes (one invariant scalar per node), else 1.
+inline void decode_outputs(const Quaternion* src, unsigned int qOut,
+                           QuaternionOutputReadoutMode readout, unsigned int stride,
+                           float* dst, unsigned int realOut)
+{
+	if (stride == 1u)
+	{
+		decodeQuaternionsToReal(src, qOut, readout, dst, realOut);
+		return;
+	}
+	for (unsigned int k = 0u; k < realOut; ++k)
+		dst[k] = ((k * stride) < qOut) ? src[k * stride].r : 0.0f;
+}
+
 inline void zero_span(Quaternion* q, size_t count)
 {
 	for (size_t i = 0u; i < count; ++i)
@@ -203,6 +218,12 @@ void glades::NNetwork::SGDHelper_QNN(unsigned int inputRowCounter, int runType)
 		return;
 	}
 
+	if (isTrain && trainingConfig.qnn.device == QuaternionConfig::DEVICE_CUDA)
+	{
+		SGDHelper_QNN_CudaBatch(inputRowCounter);
+		return;
+	}
+
 	TensorQNNState& qs = tensorQnn;
 	const unsigned int realIn = qs.realInputSize;
 	const unsigned int realOut = qs.realOutSize;
@@ -219,8 +240,6 @@ void glades::NNetwork::SGDHelper_QNN(unsigned int inputRowCounter, int runType)
 
 	const bool packGroupsOf4 =
 	    (qs.inputPackingMode == static_cast<unsigned int>(QuaternionConfig::PACK_GROUPS_OF_4));
-	const QuaternionOutputReadoutMode readoutMode =
-	    static_cast<QuaternionOutputReadoutMode>(qs.outputReadoutMode);
 	const bool isSo3Equivariant =
 	    (qs.layerMode == static_cast<unsigned int>(QuaternionConfig::LAYER_SO3_EQUIVARIANT));
 	const bool isPaired = qs.isPaired();
@@ -667,38 +686,8 @@ void glades::NNetwork::SGDHelper_QNN(unsigned int inputRowCounter, int runType)
 			}
 		}
 
-		// Readout quaternion outputs -> real scalar vector outReadout[0..realOut-1].
-		if (qs.outReadout.size() != realOut)
-			qs.outReadout.assign(realOut, 0.0f);
-
-		const unsigned int qOutWidth = qs.qSizes[lastLayer];
-		const unsigned int realPerToken = realOut / outTokens;
-
-		if (useSoftmax)
-		{
-			std::vector<float> outLogits(realOut, 0.0f);
-			decodeQuaternionsToReal(&qs.z[lastLayer][0], qOutWidth, readoutMode, &outLogits[0], realOut);
-			std::vector<float> outProbs;
-			softmax_stable(outLogits, outProbs);
-			for (unsigned int k = 0u; k < realOut; ++k)
-			{
-				if (!is_finite(outProbs[k]))
-				{
-					lastStatus = NNetworkStatus(NNetworkStatus::INTERNAL_ERROR, "SGDHelper_QNN: non-finite softmax probability detected (NaN/Inf)");
-					running = false;
-					return;
-				}
-				qs.outReadout[k] = outProbs[k];
-			}
-		}
-		else
-		{
-			for (unsigned int tok = 0u; tok < outTokens; ++tok)
-			{
-				decodeQuaternionsToReal(&qs.a[lastLayer][static_cast<size_t>(tok) * qOutWidth], qOutWidth, readoutMode,
-				                        &qs.outReadout[static_cast<size_t>(tok) * realPerToken], realPerToken);
-			}
-		}
+		if (!qnnReadout(useSoftmax))
+			return;
 
 		if (recordActivations)
 			cNodeActivations.addString(",");
@@ -714,140 +703,16 @@ void glades::NNetwork::SGDHelper_QNN(unsigned int inputRowCounter, int runType)
 		else
 			di->getTestExpectedRowView(inputRowCounter, yData, ySize);
 	}
-	if (!span_all_finite_bounded(yData, ySize, 32u))
-	{
-		lastStatus = NNetworkStatus(NNetworkStatus::INVALID_ARGUMENT, "SGDHelper_QNN: non-finite expected outputs detected (NaN/Inf)");
-		running = false;
+	if (!qnnRecordOutputs(yData, ySize, dataSize))
 		return;
-	}
-
-	{
-		const unsigned int N = dataSize;
-		double loss = 0.0;
-		for (unsigned int k = 0u; k < realOut; ++k)
-		{
-			const float pred = qs.outReadout[k];
-			const float expv = (yData && (k < ySize)) ? yData[k] : 0.0f;
-			if (!is_finite(expv))
-			{
-				lastStatus = NNetworkStatus(NNetworkStatus::INVALID_ARGUMENT, "SGDHelper_QNN: non-finite expected value detected (NaN/Inf)");
-				running = false;
-				return;
-			}
-			if (!is_finite(pred))
-			{
-				lastStatus = NNetworkStatus(NNetworkStatus::INTERNAL_ERROR, "SGDHelper_QNN: non-finite prediction detected (NaN/Inf)");
-				running = false;
-				return;
-			}
-
-			results.addFloat(expv);
-			results.addFloat(pred);
-
-			if (costFx == GMath::REGRESSION)
-			{
-				const double diff = static_cast<double>(pred) - static_cast<double>(expv);
-				regSSE += diff * diff;
-				regSAE += fabs(diff);
-				regSumY += static_cast<double>(expv);
-				regSumY2 += static_cast<double>(expv) * static_cast<double>(expv);
-				++regCount;
-			}
-			else if (useSoftmax)
-			{
-				const float p = clamp_prob01(pred);
-				if (costFx == GMath::CLASSIFICATION)
-					loss += -static_cast<double>(expv) * log(static_cast<double>(p));
-				else
-					loss += static_cast<double>(GMath::KLDivergence(expv, pred));
-			}
-			else
-			{
-				const double denom = (N > 0u && realOut > 0u) ? static_cast<double>(N) * static_cast<double>(realOut) : 1.0;
-				overallTotalError += static_cast<float>(GMath::outputNodeCost(expv, pred, static_cast<float>(denom), costFx));
-			}
-		}
-
-		if (useSoftmax && N > 0u)
-			overallTotalError += static_cast<float>(loss / static_cast<double>(N));
-		if (!is_finite(overallTotalError))
-		{
-			lastStatus = NNetworkStatus(NNetworkStatus::INTERNAL_ERROR, "SGDHelper_QNN: non-finite loss aggregate detected (NaN/Inf)");
-			running = false;
-			return;
-		}
-
-		if ((costFx == GMath::CLASSIFICATION) || (costFx == GMath::KL))
-		{
-			if (realOut > 1u)
-			{
-				const int expIdx = GMath::argmax(yData, realOut);
-				const int predIdx = GMath::argmax(&qs.outReadout[0], realOut);
-				confusionMatrix.addResultDirect(static_cast<unsigned int>(expIdx), static_cast<unsigned int>(predIdx));
-				++clsTotal;
-				if (expIdx == predIdx)
-					++clsCorrect;
-			}
-			else
-			{
-				const float expv = (yData && ySize > 0u) ? yData[0] : 0.0f;
-				const float pred = qs.outReadout[0];
-				const unsigned int expCls = (expv >= 0.5f) ? 1u : 0u;
-				const unsigned int predCls = (pred >= 0.5f) ? 1u : 0u;
-				confusionMatrix.addResultDirect(expCls, predCls);
-				++clsTotal;
-				if (expCls == predCls)
-					++clsCorrect;
-			}
-		}
-	}
 
 	if (!isTrain)
 		return;
 
 	// === Backpropagation ===
 	{
-		const int outActFx = skeleton->getActivationType(lastTransition);
-		const float outActParam = skeleton->getActivationParam(lastTransition);
-		const unsigned int qOutWidth = qs.qSizes[lastLayer];
-		const unsigned int realPerToken = realOut / outTokens;
-
-		// Output deltas (quaternion-valued, populated on active readout lanes).
-		for (unsigned int m = 0u; m < qs.delta[lastLayer].size(); ++m)
-			qs.delta[lastLayer][m] = Quaternion::zero();
-
-		for (unsigned int k = 0u; k < realOut; ++k)
-		{
-			const float pred = qs.outReadout[k];
-			const float expv = (yData && (k < ySize)) ? yData[k] : 0.0f;
-			float dL_dz = 0.0f;
-			if (useSoftmax)
-			{
-				dL_dz = clipf_maybe(pred - expv, gradClip);
-			}
-			else if ((costFx == GMath::CLASSIFICATION) && (outActFx == GMath::SIGMOID || outActFx == GMath::SIGMOIDP))
-			{
-				dL_dz = clipf_maybe(pred - expv, gradClip);
-			}
-			else
-			{
-				const float dCost_dA = GMath::costErrDer(expv, pred, costFx);
-				const float dA_dZ = GMath::activationErrDer(pred, outActFx, outActParam);
-				dL_dz = clipf_maybe(dCost_dA * dA_dZ, gradClip);
-			}
-
-			if (!is_finite(dL_dz))
-			{
-				lastStatus = NNetworkStatus(NNetworkStatus::INTERNAL_ERROR, "SGDHelper_QNN: non-finite output delta detected (NaN/Inf)");
-				running = false;
-				return;
-			}
-
-			unsigned int qIdx = 0u;
-			unsigned int lane = 0u;
-			quaternionReadoutSlot(k % realPerToken, readoutMode, qIdx, lane);
-			qs.delta[lastLayer][static_cast<size_t>(k / realPerToken) * qOutWidth + qIdx].setComponent(lane, dL_dz);
-		}
+		if (!qnnOutputDeltas(yData, ySize, &qs.delta[lastLayer][0]))
+			return;
 
 		// Unified backward pass through transitions t = lastTransition .. 0:
 		// accumulates parameter gradients and propagates delta[t+1] -> delta[t].
@@ -1079,92 +944,8 @@ void glades::NNetwork::SGDHelper_QNN(unsigned int inputRowCounter, int runType)
 		    (((inputRowCounter + 1u) % static_cast<unsigned int>(effectiveMiniBatchSize)) == 0u) ||
 		    isLastSample;
 
-		if (isBatchEnd && qs.batchCount > 0u)
-		{
-			const float invBatch = 1.0f / static_cast<float>(qs.batchCount);
-			const bool useAdamW = (trainingConfig.optimizer.type == OptimizerConfig::ADAMW);
-			std::vector<TensorQNNState::ParamBlock> blocks;
-			qs.collectParams(blocks);
-
-			// Optional global grad-norm clipping.
-			float gradNorm = 0.0f;
-			float gradScale = 1.0f;
-			const float clipNorm = trainingConfig.globalGradClipNorm;
-			if (clipNorm > 0.0f)
-			{
-				double sumsq = 0.0;
-				for (size_t b = 0u; b < blocks.size(); ++b)
-				{
-					const TensorQNNState::ParamBlock& blk = blocks[b];
-					const float wd1 = blk.decay ? skeleton->getWeightDecay1(blk.layer) : 0.0f;
-					const float wd2 = blk.decay ? skeleton->getWeightDecay2(blk.layer) : 0.0f;
-					const std::vector<Quaternion>& w = *blk.w;
-					const std::vector<Quaternion>& g = *blk.g;
-					for (size_t idx = 0u; idx < w.size(); ++idx)
-						accumulate_q_grad_norm_sq(w[idx], g[idx], invBatch, wd1, wd2, blk.decay && !useAdamW, sumsq);
-				}
-				if (!is_finite_double(sumsq))
-				{
-					lastStatus = NNetworkStatus(NNetworkStatus::INTERNAL_ERROR, "SGDHelper_QNN: non-finite grad-norm accumulation detected (NaN/Inf)");
-					running = false;
-					return;
-				}
-				gradNorm = static_cast<float>(sqrt(sumsq));
-				const float eps = 1e-12f;
-				if (gradNorm > clipNorm)
-					gradScale = clipNorm / (gradNorm + eps);
-			}
-			lastGradNorm = gradNorm;
-			lastGradNormScale = gradScale;
-
-			float beta1 = 0.0f;
-			float beta2 = 0.0f;
-			float epsAdam = 0.0f;
-			float bc1 = 1.0f;
-			float bc2 = 1.0f;
-			if (useAdamW)
-			{
-				++qs.optimizerStep;
-				beta1 = trainingConfig.optimizer.adamBeta1;
-				beta2 = trainingConfig.optimizer.adamBeta2;
-				epsAdam = trainingConfig.optimizer.adamEps;
-				const float stepF = static_cast<float>(qs.optimizerStep);
-				bc1 = trainingConfig.optimizer.adamBiasCorrection ? (1.0f - powf(beta1, stepF)) : 1.0f;
-				bc2 = trainingConfig.optimizer.adamBiasCorrection ? (1.0f - powf(beta2, stepF)) : 1.0f;
-			}
-
-			for (size_t b = 0u; b < blocks.size(); ++b)
-			{
-				const TensorQNNState::ParamBlock& blk = blocks[b];
-				const float lr = skeleton->getLearningRate(blk.layer) * lrScheduleMultiplier;
-				const float mf = skeleton->getMomentumFactor(blk.layer);
-				const float wd1 = blk.decay ? skeleton->getWeightDecay1(blk.layer) : 0.0f;
-				const float wd2 = blk.decay ? skeleton->getWeightDecay2(blk.layer) : 0.0f;
-				std::vector<Quaternion>& w = *blk.w;
-				std::vector<Quaternion>& m = *blk.m;
-				std::vector<Quaternion>& v = *blk.v;
-				std::vector<Quaternion>& g = *blk.g;
-
-				for (size_t idx = 0u; idx < w.size(); ++idx)
-				{
-					const bool ok = useAdamW
-					    ? adamw_update_quaternion(w[idx], m[idx], v[idx], g[idx],
-					                              invBatch, gradScale, lr, wd1, wd2, blk.decay,
-					                              beta1, beta2, bc1, bc2, epsAdam)
-					    : sgd_update_quaternion(w[idx], m[idx], g[idx],
-					                            invBatch, gradScale, lr, mf, wd1, wd2, blk.decay);
-					if (!ok)
-					{
-						lastStatus = NNetworkStatus(NNetworkStatus::INTERNAL_ERROR, "SGDHelper_QNN: non-finite parameter update detected (NaN/Inf)");
-						running = false;
-						return;
-					}
-					g[idx] = Quaternion::zero();
-				}
-			}
-
-			qs.batchCount = 0u;
-		}
+		if (isBatchEnd && qs.batchCount > 0u && !qnnApplyUpdate())
+			return;
 
 		// Autotuning record parity with DFF path.
 		{
@@ -1175,4 +956,470 @@ void glades::NNetwork::SGDHelper_QNN(unsigned int inputRowCounter, int runType)
 			nbRecord.addRow(nbRow);
 		}
 	}
+}
+
+// Readout quaternion outputs -> real scalar vector outReadout[0..realOut-1].
+bool glades::NNetwork::qnnReadout(bool useSoftmax)
+{
+	using namespace glades::sgd_detail;
+
+	TensorQNNState& qs = tensorQnn;
+	const unsigned int realOut = qs.realOutSize;
+	const unsigned int lastLayer = static_cast<unsigned int>(qs.qSizes.size() - 1u);
+	const unsigned int outTokens = qs.pooledReadout() ? 1u : qs.tokenCount;
+	const QuaternionOutputReadoutMode readoutMode =
+	    static_cast<QuaternionOutputReadoutMode>(qs.outputReadoutMode);
+	const unsigned int readoutStride =
+	    (qs.isPaired() && readoutMode == QUAT_READOUT_REAL_PART) ? 2u : 1u;
+
+	if (qs.outReadout.size() != realOut)
+		qs.outReadout.assign(realOut, 0.0f);
+
+	const unsigned int qOutWidth = qs.qSizes[lastLayer];
+	const unsigned int realPerToken = realOut / outTokens;
+
+	if (useSoftmax)
+	{
+		std::vector<float> outLogits(realOut, 0.0f);
+		decode_outputs(&qs.z[lastLayer][0], qOutWidth, readoutMode, readoutStride, &outLogits[0], realOut);
+		std::vector<float> outProbs;
+		softmax_stable(outLogits, outProbs);
+		for (unsigned int k = 0u; k < realOut; ++k)
+		{
+			if (!is_finite(outProbs[k]))
+			{
+				lastStatus = NNetworkStatus(NNetworkStatus::INTERNAL_ERROR, "SGDHelper_QNN: non-finite softmax probability detected (NaN/Inf)");
+				running = false;
+				return false;
+			}
+			qs.outReadout[k] = outProbs[k];
+		}
+	}
+	else
+	{
+		for (unsigned int tok = 0u; tok < outTokens; ++tok)
+		{
+			decode_outputs(&qs.a[lastLayer][static_cast<size_t>(tok) * qOutWidth], qOutWidth, readoutMode, readoutStride,
+			               &qs.outReadout[static_cast<size_t>(tok) * realPerToken], realPerToken);
+		}
+	}
+	return true;
+}
+
+// Loss, regression and classification accumulators for the row whose readout
+// is in outReadout.
+bool glades::NNetwork::qnnRecordOutputs(const float* yData, unsigned int ySize, unsigned int dataSize)
+{
+	using namespace glades::sgd_detail;
+
+	TensorQNNState& qs = tensorQnn;
+	const unsigned int realOut = qs.realOutSize;
+	const int costFx = skeleton->getOutputType();
+	const bool useSoftmax = ((costFx == GMath::CLASSIFICATION) || (costFx == GMath::KL)) && (realOut > 1u);
+
+	if (!span_all_finite_bounded(yData, ySize, 32u))
+	{
+		lastStatus = NNetworkStatus(NNetworkStatus::INVALID_ARGUMENT, "SGDHelper_QNN: non-finite expected outputs detected (NaN/Inf)");
+		running = false;
+		return false;
+	}
+
+	{
+		const unsigned int N = dataSize;
+		double loss = 0.0;
+		for (unsigned int k = 0u; k < realOut; ++k)
+		{
+			const float pred = qs.outReadout[k];
+			const float expv = (yData && (k < ySize)) ? yData[k] : 0.0f;
+			if (!is_finite(expv))
+			{
+				lastStatus = NNetworkStatus(NNetworkStatus::INVALID_ARGUMENT, "SGDHelper_QNN: non-finite expected value detected (NaN/Inf)");
+				running = false;
+				return false;
+			}
+			if (!is_finite(pred))
+			{
+				lastStatus = NNetworkStatus(NNetworkStatus::INTERNAL_ERROR, "SGDHelper_QNN: non-finite prediction detected (NaN/Inf)");
+				running = false;
+				return false;
+			}
+
+			results.addFloat(expv);
+			results.addFloat(pred);
+
+			if (costFx == GMath::REGRESSION)
+			{
+				const double diff = static_cast<double>(pred) - static_cast<double>(expv);
+				regSSE += diff * diff;
+				regSAE += fabs(diff);
+				regSumY += static_cast<double>(expv);
+				regSumY2 += static_cast<double>(expv) * static_cast<double>(expv);
+				++regCount;
+			}
+			else if (useSoftmax)
+			{
+				const float p = clamp_prob01(pred);
+				if (costFx == GMath::CLASSIFICATION)
+					loss += -static_cast<double>(expv) * log(static_cast<double>(p));
+				else
+					loss += static_cast<double>(GMath::KLDivergence(expv, pred));
+			}
+			else
+			{
+				const double denom = (N > 0u && realOut > 0u) ? static_cast<double>(N) * static_cast<double>(realOut) : 1.0;
+				overallTotalError += static_cast<float>(GMath::outputNodeCost(expv, pred, static_cast<float>(denom), costFx));
+			}
+		}
+
+		if (useSoftmax && N > 0u)
+			overallTotalError += static_cast<float>(loss / static_cast<double>(N));
+		if (!is_finite(overallTotalError))
+		{
+			lastStatus = NNetworkStatus(NNetworkStatus::INTERNAL_ERROR, "SGDHelper_QNN: non-finite loss aggregate detected (NaN/Inf)");
+			running = false;
+			return false;
+		}
+
+		if ((costFx == GMath::CLASSIFICATION) || (costFx == GMath::KL))
+		{
+			if (realOut > 1u)
+			{
+				const int expIdx = GMath::argmax(yData, realOut);
+				const int predIdx = GMath::argmax(&qs.outReadout[0], realOut);
+				confusionMatrix.addResultDirect(static_cast<unsigned int>(expIdx), static_cast<unsigned int>(predIdx));
+				++clsTotal;
+				if (expIdx == predIdx)
+					++clsCorrect;
+			}
+			else
+			{
+				const float expv = (yData && ySize > 0u) ? yData[0] : 0.0f;
+				const float pred = qs.outReadout[0];
+				const unsigned int expCls = (expv >= 0.5f) ? 1u : 0u;
+				const unsigned int predCls = (pred >= 0.5f) ? 1u : 0u;
+				confusionMatrix.addResultDirect(expCls, predCls);
+				++clsTotal;
+				if (expCls == predCls)
+					++clsCorrect;
+			}
+		}
+	}
+	return true;
+}
+
+// Output deltas dL/dz for the row whose readout is in outReadout, written to
+// outDelta (one output row of quaternions) on the active readout lanes.
+bool glades::NNetwork::qnnOutputDeltas(const float* yData, unsigned int ySize, Quaternion* outDelta)
+{
+	using namespace glades::sgd_detail;
+
+	TensorQNNState& qs = tensorQnn;
+	const unsigned int realOut = qs.realOutSize;
+	const float gradClip = trainingConfig.perElementGradClip;
+	const int costFx = skeleton->getOutputType();
+	const bool useSoftmax = ((costFx == GMath::CLASSIFICATION) || (costFx == GMath::KL)) && (realOut > 1u);
+	const unsigned int lastLayer = static_cast<unsigned int>(qs.qSizes.size() - 1u);
+	const unsigned int lastTransition = static_cast<unsigned int>(qs.T.size() - 1u);
+	const unsigned int outTokens = qs.pooledReadout() ? 1u : qs.tokenCount;
+	const QuaternionOutputReadoutMode readoutMode =
+	    static_cast<QuaternionOutputReadoutMode>(qs.outputReadoutMode);
+	const unsigned int readoutStride =
+	    (qs.isPaired() && readoutMode == QUAT_READOUT_REAL_PART) ? 2u : 1u;
+
+	const int outActFx = skeleton->getActivationType(lastTransition);
+	const float outActParam = skeleton->getActivationParam(lastTransition);
+	const unsigned int qOutWidth = qs.qSizes[lastLayer];
+	const unsigned int realPerToken = realOut / outTokens;
+
+	// Output deltas (quaternion-valued, populated on active readout lanes).
+	for (unsigned int m = 0u; m < outTokens * qOutWidth; ++m)
+		outDelta[m] = Quaternion::zero();
+
+	for (unsigned int k = 0u; k < realOut; ++k)
+	{
+		const float pred = qs.outReadout[k];
+		const float expv = (yData && (k < ySize)) ? yData[k] : 0.0f;
+		float dL_dz = 0.0f;
+		if (useSoftmax)
+		{
+			dL_dz = clipf_maybe(pred - expv, gradClip);
+		}
+		else if ((costFx == GMath::CLASSIFICATION) && (outActFx == GMath::SIGMOID || outActFx == GMath::SIGMOIDP))
+		{
+			dL_dz = clipf_maybe(pred - expv, gradClip);
+		}
+		else
+		{
+			const float dCost_dA = GMath::costErrDer(expv, pred, costFx);
+			const float dA_dZ = GMath::activationErrDer(pred, outActFx, outActParam);
+			dL_dz = clipf_maybe(dCost_dA * dA_dZ, gradClip);
+		}
+
+		if (!is_finite(dL_dz))
+		{
+			lastStatus = NNetworkStatus(NNetworkStatus::INTERNAL_ERROR, "SGDHelper_QNN: non-finite output delta detected (NaN/Inf)");
+			running = false;
+			return false;
+		}
+
+		unsigned int qIdx = 0u;
+		unsigned int lane = 0u;
+		quaternionReadoutSlot(k % realPerToken, readoutMode, qIdx, lane);
+		outDelta[static_cast<size_t>(k / realPerToken) * qOutWidth + (qIdx * readoutStride)].setComponent(lane, dL_dz);
+	}
+	return true;
+}
+
+// Batch-end optimizer step over every parameter block.
+bool glades::NNetwork::qnnApplyUpdate()
+{
+	using namespace glades::sgd_detail;
+
+	TensorQNNState& qs = tensorQnn;
+	const float invBatch = 1.0f / static_cast<float>(qs.batchCount);
+	const bool useAdamW = (trainingConfig.optimizer.type == OptimizerConfig::ADAMW);
+	std::vector<TensorQNNState::ParamBlock> blocks;
+	qs.collectParams(blocks);
+
+	// Optional global grad-norm clipping.
+	float gradNorm = 0.0f;
+	float gradScale = 1.0f;
+	const float clipNorm = trainingConfig.globalGradClipNorm;
+	if (clipNorm > 0.0f)
+	{
+		double sumsq = 0.0;
+		for (size_t b = 0u; b < blocks.size(); ++b)
+		{
+			const TensorQNNState::ParamBlock& blk = blocks[b];
+			const float wd1 = blk.decay ? skeleton->getWeightDecay1(blk.layer) : 0.0f;
+			const float wd2 = blk.decay ? skeleton->getWeightDecay2(blk.layer) : 0.0f;
+			const std::vector<Quaternion>& w = *blk.w;
+			const std::vector<Quaternion>& g = *blk.g;
+			for (size_t idx = 0u; idx < w.size(); ++idx)
+				accumulate_q_grad_norm_sq(w[idx], g[idx], invBatch, wd1, wd2, blk.decay && !useAdamW, sumsq);
+		}
+		if (!is_finite_double(sumsq))
+		{
+			lastStatus = NNetworkStatus(NNetworkStatus::INTERNAL_ERROR, "SGDHelper_QNN: non-finite grad-norm accumulation detected (NaN/Inf)");
+			running = false;
+			return false;
+		}
+		gradNorm = static_cast<float>(sqrt(sumsq));
+		const float eps = 1e-12f;
+		if (gradNorm > clipNorm)
+			gradScale = clipNorm / (gradNorm + eps);
+	}
+	lastGradNorm = gradNorm;
+	lastGradNormScale = gradScale;
+
+	float beta1 = 0.0f;
+	float beta2 = 0.0f;
+	float epsAdam = 0.0f;
+	float bc1 = 1.0f;
+	float bc2 = 1.0f;
+	if (useAdamW)
+	{
+		++qs.optimizerStep;
+		beta1 = trainingConfig.optimizer.adamBeta1;
+		beta2 = trainingConfig.optimizer.adamBeta2;
+		epsAdam = trainingConfig.optimizer.adamEps;
+		const float stepF = static_cast<float>(qs.optimizerStep);
+		bc1 = trainingConfig.optimizer.adamBiasCorrection ? (1.0f - powf(beta1, stepF)) : 1.0f;
+		bc2 = trainingConfig.optimizer.adamBiasCorrection ? (1.0f - powf(beta2, stepF)) : 1.0f;
+	}
+
+	for (size_t b = 0u; b < blocks.size(); ++b)
+	{
+		const TensorQNNState::ParamBlock& blk = blocks[b];
+		const float lr = skeleton->getLearningRate(blk.layer) * lrScheduleMultiplier;
+		const float mf = skeleton->getMomentumFactor(blk.layer);
+		const float wd1 = blk.decay ? skeleton->getWeightDecay1(blk.layer) : 0.0f;
+		const float wd2 = blk.decay ? skeleton->getWeightDecay2(blk.layer) : 0.0f;
+		std::vector<Quaternion>& w = *blk.w;
+		std::vector<Quaternion>& m = *blk.m;
+		std::vector<Quaternion>& v = *blk.v;
+		std::vector<Quaternion>& g = *blk.g;
+
+		for (size_t idx = 0u; idx < w.size(); ++idx)
+		{
+			const bool ok = useAdamW
+			    ? adamw_update_quaternion(w[idx], m[idx], v[idx], g[idx],
+			                              invBatch, gradScale, lr, wd1, wd2, blk.decay,
+			                              beta1, beta2, bc1, bc2, epsAdam)
+			    : sgd_update_quaternion(w[idx], m[idx], g[idx],
+			                            invBatch, gradScale, lr, mf, wd1, wd2, blk.decay);
+			if (!ok)
+			{
+				lastStatus = NNetworkStatus(NNetworkStatus::INTERNAL_ERROR, "SGDHelper_QNN: non-finite parameter update detected (NaN/Inf)");
+				running = false;
+				return false;
+			}
+			g[idx] = Quaternion::zero();
+		}
+	}
+
+	qs.batchCount = 0u;
+	return true;
+}
+
+// Batched device path (DEVICE_CUDA): rows are queued until the minibatch is
+// complete, then the device runs the transitions forward and backward while
+// the host keeps the readout, the loss, the output deltas and the optimizer.
+void glades::NNetwork::SGDHelper_QNN_CudaBatch(unsigned int inputRowCounter)
+{
+	using namespace glades::sgd_detail;
+
+	TensorQNNState& qs = tensorQnn;
+	const unsigned int numLayers = static_cast<unsigned int>(qs.qSizes.size());
+	const unsigned int lastLayer = numLayers - 1u;
+	const unsigned int lastTransition = static_cast<unsigned int>(qs.T.size() - 1u);
+	const unsigned int qIn = qs.qSizes[0];
+	const unsigned int qOut = qs.qSizes[lastLayer];
+	const bool isSo3Equivariant =
+	    (qs.layerMode == static_cast<unsigned int>(QuaternionConfig::LAYER_SO3_EQUIVARIANT));
+	const bool usePolarTanh =
+	    (qs.activationMode == static_cast<unsigned int>(QuaternionConfig::ACT_POLAR_TANH));
+	const int costFx = skeleton->getOutputType();
+	const bool useSoftmax = ((costFx == GMath::CLASSIFICATION) || (costFx == GMath::KL)) && (qs.realOutSize > 1u);
+	const unsigned int trainSize = di ? di->getTrainSize() : 0u;
+
+	bool supported = (qs.tokenCount == 1u) && !qs.isPaired() && qs.attn.empty() && qs.speciesW.empty() &&
+	                 (qs.normMode == static_cast<unsigned int>(QuaternionConfig::NORM_NONE)) &&
+	                 (qs.residual == 0u) && (skeleton->getPInput() <= 0.0f);
+	for (unsigned int t = 0u; t < qs.T.size(); ++t)
+	{
+		supported = supported && (qs.T[t].rank == 0u);
+		if (t < lastTransition)
+		{
+			supported = supported && (skeleton->getPDropout(t) <= 0.0f) &&
+			            (usePolarTanh || skeleton->getActivationType(t) == GMath::TANH);
+		}
+	}
+	if (!supported)
+	{
+		lastStatus = NNetworkStatus(NNetworkStatus::INVALID_STATE,
+		    "SGDHelper_QNN: DEVICE_CUDA supports dense LAYER_STANDARD / LAYER_SO3_EQUIVARIANT networks with split-tanh or polar-tanh hidden activations and no dropout, normalization, residual, low-rank, species or token options");
+		running = false;
+		return;
+	}
+
+	results.clear();
+	nbRecord.clear();
+	qs.cudaPendingRows.push_back(inputRowCounter);
+
+	const int effectiveMiniBatchSize = (minibatchSize > 0) ? minibatchSize : static_cast<int>(trainSize);
+	const bool isLastSample = (trainSize > 0u) && (inputRowCounter + 1u >= trainSize);
+	const bool isBatchEnd =
+	    (effectiveMiniBatchSize <= 1) ||
+	    (((inputRowCounter + 1u) % static_cast<unsigned int>(effectiveMiniBatchSize)) == 0u) ||
+	    isLastSample;
+	if (!isBatchEnd)
+		return;
+
+	const unsigned int batch = static_cast<unsigned int>(qs.cudaPendingRows.size());
+	const QuaternionInputPackingMode packingMode =
+	    (qs.inputPackingMode == static_cast<unsigned int>(QuaternionConfig::PACK_GROUPS_OF_4))
+	        ? QUAT_PACK_GROUPS_OF_4 : QUAT_ONE_PER_FEATURE;
+
+	std::vector<Quaternion> inputs(static_cast<size_t>(batch) * qIn);
+	for (unsigned int i = 0u; i < batch; ++i)
+	{
+		const float* xData = NULL;
+		unsigned int xSize = 0u;
+		di->getTrainRowView(qs.cudaPendingRows[i], xData, xSize);
+		if (!span_all_finite_bounded(xData, xSize, 32u))
+		{
+			lastStatus = NNetworkStatus(NNetworkStatus::INVALID_ARGUMENT, "SGDHelper_QNN: non-finite input data detected (NaN/Inf)");
+			running = false;
+			return;
+		}
+		encodeRealToQuaternions(xData, xSize, qs.realInputSize, packingMode, &inputs[static_cast<size_t>(i) * qIn], qIn);
+	}
+
+	std::vector<const float*> wPtr(qs.T.size());
+	std::vector<const float*> biasPtr(qs.T.size());
+	std::vector<float*> gwPtr(qs.T.size());
+	std::vector<float*> gBiasPtr(qs.T.size());
+	std::vector<int> activations(qs.T.size(), static_cast<int>(gpu::QNN_DEVICE_ACT_NONE));
+	for (unsigned int t = 0u; t < qs.T.size(); ++t)
+	{
+		wPtr[t] = &qs.T[t].W[0].r;
+		biasPtr[t] = &qs.T[t].bias[0].r;
+		gwPtr[t] = &qs.T[t].gW[0].r;
+		gBiasPtr[t] = &qs.T[t].gBias[0].r;
+		if (t < lastTransition)
+			activations[t] = static_cast<int>(usePolarTanh ? gpu::QNN_DEVICE_ACT_POLAR_TANH : gpu::QNN_DEVICE_ACT_SPLIT_TANH);
+	}
+
+	bool deviceReady = false;
+#ifdef GLADES_HAVE_CUDA
+	if (!gpuQnnState)
+		gpuQnnState = new gpu::GpuQnnState();
+	deviceReady = gpuQnnState->matches(&qs.qSizes[0], numLayers, isSo3Equivariant, batch) ||
+	              gpuQnnState->configure(&qs.qSizes[0], numLayers, isSo3Equivariant,
+	                                     (effectiveMiniBatchSize > static_cast<int>(batch))
+	                                         ? static_cast<unsigned int>(effectiveMiniBatchSize) : batch);
+#endif
+	std::vector<Quaternion> outZ(static_cast<size_t>(batch) * qOut);
+	if (!deviceReady ||
+	    !gpuQnnState->forward(&wPtr[0], &biasPtr[0], &inputs[0].r, batch, &activations[0], &outZ[0].r))
+	{
+		lastStatus = NNetworkStatus(NNetworkStatus::INTERNAL_ERROR, "SGDHelper_QNN: CUDA forward pass failed (is this a CUDA build with a visible device?)");
+		running = false;
+		return;
+	}
+
+	// Host: output activation, readout, bookkeeping and output deltas per row.
+	const int outActFx = skeleton->getActivationType(lastTransition);
+	const float outActParam = skeleton->getActivationParam(lastTransition);
+	const unsigned int dataSize = trainSize;
+	std::vector<Quaternion> outDelta(static_cast<size_t>(batch) * qOut);
+	for (unsigned int i = 0u; i < batch; ++i)
+	{
+		for (unsigned int m = 0u; m < qOut; ++m)
+		{
+			const Quaternion zq = outZ[static_cast<size_t>(i) * qOut + m];
+			if (!zq.isFinite())
+			{
+				lastStatus = NNetworkStatus(NNetworkStatus::INTERNAL_ERROR, "SGDHelper_QNN: non-finite pre-activation detected (NaN/Inf)");
+				running = false;
+				return;
+			}
+			qs.z[lastLayer][m] = zq;
+			qs.a[lastLayer][m] = useSoftmax ? zq : Quaternion(
+			    GMath::squash(zq.r, outActFx, outActParam),
+			    GMath::squash(zq.i, outActFx, outActParam),
+			    GMath::squash(zq.j, outActFx, outActParam),
+			    GMath::squash(zq.k, outActFx, outActParam));
+		}
+		if (!qnnReadout(useSoftmax))
+			return;
+
+		const float* yData = NULL;
+		unsigned int ySize = 0u;
+		di->getTrainExpectedRowView(qs.cudaPendingRows[i], yData, ySize);
+		results.clear();
+		if (!qnnRecordOutputs(yData, ySize, dataSize) ||
+		    !qnnOutputDeltas(yData, ySize, &outDelta[static_cast<size_t>(i) * qOut]))
+			return;
+	}
+
+	if (!gpuQnnState->backward(&outDelta[0].r, trainingConfig.perElementGradClip, &gwPtr[0], &gBiasPtr[0]))
+	{
+		lastStatus = NNetworkStatus(NNetworkStatus::INTERNAL_ERROR, "SGDHelper_QNN: CUDA backward pass failed");
+		running = false;
+		return;
+	}
+
+	qs.batchCount = batch;
+	qs.cudaPendingRows.clear();
+	if (!qnnApplyUpdate())
+		return;
+
+	// Autotuning record parity with the CPU path.
+	const float learningRate = skeleton->getLearningRate(lastTransition) * lrScheduleMultiplier;
+	shmea::GList nbRow;
+	nbRow.addFloat(overallTotalAccuracy);
+	nbRow.addFloat(learningRate);
+	nbRecord.addRow(nbRow);
 }

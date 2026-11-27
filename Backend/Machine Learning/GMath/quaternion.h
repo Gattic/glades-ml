@@ -295,6 +295,8 @@ enum QuaternionInputPackingMode
 enum QuaternionOutputReadoutMode
 {
 	// One output quaternion per scalar output (Q_out = D_out); read/write .r.
+	// Paired layer modes use one node per scalar output (Q_out = 2 * D_out) and
+	// read the invariant scalar of the node's first quaternion.
 	QUAT_READOUT_REAL_PART = 0,
 	// Pack up to 4 scalar outputs into each output quaternion's (r, i, j, k) lanes:
 	// Q_out = ceil(D_out / 4).

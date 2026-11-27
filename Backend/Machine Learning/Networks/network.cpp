@@ -435,6 +435,7 @@ glades::NNetwork::NNetwork(int newNetType)
 	gpuTransformerScratch = NULL;
 	gpuDffWeights = NULL;
 	gpuDffScratch = NULL;
+	gpuQnnState = NULL;
 	gpuRnnWeights = NULL;
 	gpuGruWeights = NULL;
 	gpuLstmWeights = NULL;
@@ -484,6 +485,7 @@ glades::NNetwork::NNetwork(const NNInfo* newNNInfo, int newNetType)
 	gpuTransformerScratch = NULL;
 	gpuDffWeights = NULL;
 	gpuDffScratch = NULL;
+	gpuQnnState = NULL;
 	gpuRnnWeights = NULL;
 	gpuGruWeights = NULL;
 	gpuLstmWeights = NULL;
@@ -5324,6 +5326,11 @@ void glades::NNetwork::freeGpuState()
 	{
 		delete gpuTransformerScratch;
 		gpuTransformerScratch = NULL;
+	}
+	if (gpuQnnState)
+	{
+		delete gpuQnnState;
+		gpuQnnState = NULL;
 	}
 	if (gpuDffWeights)
 	{
