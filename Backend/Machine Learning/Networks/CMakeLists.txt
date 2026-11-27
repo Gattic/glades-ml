@@ -47,6 +47,12 @@ set(Networks_src_files
 	hyperparameter_tuner.h
 )
 add_library(Networks ${Networks_src_files})
+
+# QNN training is chaotic in the low bits: with the default -ffp-contract=fast
+# GCC fuses multiply-adds differently whenever surrounding code changes, which
+# silently shifts every documented QNN benchmark number. Strict per-operation
+# IEEE arithmetic makes the results a function of the source alone.
+set_source_files_properties(sgd_qnn.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 target_link_libraries(Networks pthread)
 
 # CBLAS acceleration for ATLAS optimizer (auto-detected at root level)
