@@ -2204,6 +2204,25 @@ void glades::NNetwork::clean()
 #endif
 }
 
+// Uniform(-limit, limit) fill of the first `lanes` components (r, i, j, k order)
+// of every quaternion; remaining lanes stay zero.
+static void qnn_fill_uniform(glades::rng::Engine& engine,
+                             std::vector<glades::Quaternion>& w,
+                             double limit,
+                             unsigned int lanes)
+{
+	for (size_t idx = 0u; idx < w.size(); ++idx)
+	{
+		w[idx].r = static_cast<float>(glades::rng::uniform_double(engine, -limit, limit));
+		if (lanes > 1u)
+			w[idx].i = static_cast<float>(glades::rng::uniform_double(engine, -limit, limit));
+		if (lanes > 2u)
+			w[idx].j = static_cast<float>(glades::rng::uniform_double(engine, -limit, limit));
+		if (lanes > 3u)
+			w[idx].k = static_cast<float>(glades::rng::uniform_double(engine, -limit, limit));
+	}
+}
+
 bool glades::NNetwork::ensureTensorParametersInitialized()
 {
 	if (!skeleton)
@@ -3302,143 +3321,93 @@ bool glades::NNetwork::ensureTensorParametersInitialized()
 	// === QNN (Quaternion Neural Network) ===
 	if (netType == TYPE_QNN)
 	{
-		if (inputSize == 0u || outSize == 0u)
-		{
-			lastStatus = NNetworkStatus(NNetworkStatus::INVALID_STATE, "ensureTensorParametersInitialized: invalid QNN input/output size (0)");
-			return false;
-		}
-
-		const unsigned int packMode = static_cast<unsigned int>(trainingConfig.qnn.inputPacking);
-		const unsigned int readoutMode = static_cast<unsigned int>(trainingConfig.qnn.outputReadout);
-		const unsigned int layerMode = static_cast<unsigned int>(trainingConfig.qnn.layerMode);
-		const unsigned int actMode = static_cast<unsigned int>(trainingConfig.qnn.activationMode);
-		const unsigned int qIn = quaternionInputCount(
-		    inputSize, static_cast<QuaternionInputPackingMode>(trainingConfig.qnn.inputPacking));
-		const unsigned int qOut = quaternionOutputCount(
-		    outSize, static_cast<QuaternionOutputReadoutMode>(trainingConfig.qnn.outputReadout));
-
-		std::vector<unsigned int> wantQSizes;
-		wantQSizes.reserve(static_cast<size_t>(H) + 2u);
-		wantQSizes.push_back(qIn);
+		std::vector<unsigned int> hidden;
+		hidden.reserve(static_cast<size_t>(H));
 		for (int l = 0; l < H; ++l)
 		{
 			const int hs = skeleton->getHiddenLayerSize(static_cast<unsigned int>(l));
-			wantQSizes.push_back(hs > 0 ? static_cast<unsigned int>(hs) : 0u);
-		}
-		wantQSizes.push_back(qOut);
-
-		for (size_t i = 0u; i < wantQSizes.size(); ++i)
-		{
-			if (wantQSizes[i] == 0u)
-			{
-				lastStatus = NNetworkStatus(NNetworkStatus::INVALID_STATE, "ensureTensorParametersInitialized: invalid QNN quaternion layer size (0)");
-				return false;
-			}
+			hidden.push_back(hs > 0 ? static_cast<unsigned int>(hs) : 0u);
 		}
 
-		if (tensorQnn.initialized &&
-		    tensorQnn.qSizes == wantQSizes &&
-		    tensorQnn.realInputSize == inputSize &&
-		    tensorQnn.realOutSize == outSize &&
-		    tensorQnn.inputPackingMode == packMode &&
-		    tensorQnn.outputReadoutMode == readoutMode &&
-		    tensorQnn.layerMode == layerMode &&
-		    tensorQnn.activationMode == actMode)
+		if (tensorQnn.matches(trainingConfig.qnn, inputSize, outSize, hidden))
 			return true;
 
-		tensorQnn.reset();
-		tensorQnn.realInputSize = inputSize;
-		tensorQnn.realOutSize = outSize;
-		tensorQnn.inputPackingMode = packMode;
-		tensorQnn.outputReadoutMode = readoutMode;
-		tensorQnn.layerMode = layerMode;
-		tensorQnn.activationMode = actMode;
-		tensorQnn.qSizes = wantQSizes;
-
-		const bool isSo3Equiv = (layerMode == static_cast<unsigned int>(QuaternionConfig::LAYER_SO3_EQUIVARIANT));
-		const unsigned int numTransitions = static_cast<unsigned int>(wantQSizes.size() - 1u);
-		tensorQnn.T.resize(numTransitions);
-		tensorQnn.z.resize(wantQSizes.size());
-		tensorQnn.a.resize(wantQSizes.size());
-		tensorQnn.delta.resize(wantQSizes.size());
-		if (isSo3Equiv)
+		std::string layoutErr;
+		if (!tensorQnn.configure(trainingConfig.qnn, inputSize, outSize, hidden, layoutErr))
 		{
-			tensorQnn.eqL.resize(wantQSizes.size());
-			tensorQnn.eqR.resize(wantQSizes.size());
-		}
-		tensorQnn.outReadout.assign(outSize, 0.0f);
-
-		for (unsigned int li = 0u; li < wantQSizes.size(); ++li)
-		{
-			tensorQnn.a[li].assign(wantQSizes[li], Quaternion::zero());
-			tensorQnn.delta[li].assign(wantQSizes[li], Quaternion::zero());
-			if (li == 0u)
-			{
-				tensorQnn.z[li].clear();
-				if (isSo3Equiv)
-				{
-					tensorQnn.eqL[li].clear();
-					tensorQnn.eqR[li].clear();
-				}
-			}
-			else
-			{
-				tensorQnn.z[li].assign(wantQSizes[li], Quaternion::zero());
-				if (isSo3Equiv)
-				{
-					tensorQnn.eqL[li].assign(wantQSizes[li], Quaternion::zero());
-					tensorQnn.eqR[li].assign(wantQSizes[li], Quaternion::zero());
-				}
-			}
+			lastStatus = NNetworkStatus(NNetworkStatus::INVALID_STATE, "ensureTensorParametersInitialized: " + layoutErr);
+			return false;
 		}
 
-		for (unsigned int t = 0u; t < numTransitions; ++t)
+		const unsigned int actMode = tensorQnn.activationMode;
+		const bool isSo3Equiv = (tensorQnn.layerMode == static_cast<unsigned int>(QuaternionConfig::LAYER_SO3_EQUIVARIANT));
+		const bool isPaired = tensorQnn.isPaired();
+
+		for (unsigned int t = 0u; t < tensorQnn.T.size(); ++t)
 		{
-			const unsigned int tIn = wantQSizes[t];
-			const unsigned int tOut = wantQSizes[t + 1u];
 			TensorQNNState::Transition& tr = tensorQnn.T[t];
-			tr.qIn = tIn;
-			tr.qOut = tOut;
+			// Fan-in / fan-out in nodes (paired modes have two quaternions per node).
+			const unsigned int tIn = isPaired ? (tr.qIn / 2u) : tr.qIn;
+			const unsigned int tOut = isPaired ? (tr.qOut / 2u) : tr.qOut;
 
-			const size_t wCount = static_cast<size_t>(tOut) * static_cast<size_t>(tIn);
-			tr.W.assign(wCount, Quaternion::zero());
-			tr.vW.assign(wCount, Quaternion::zero());
-			tr.v2W.assign(wCount, Quaternion::zero());
-			tr.gW.assign(wCount, Quaternion::zero());
-
-			// For SO(3)-equivariant bilinear Hamilton layers:
+			// For the equivariant bilinear layers:
 			//   (0.5 + L') (x) (0.5 + R') - 0.25 = 0.5 L' + 0.5 R' + L' (x) R'
 			// provides a zero-mean initial output with strong non-vanishing linear gradients.
-			const Quaternion initBias = isSo3Equiv
-			    ? Quaternion(0.5f, 0.5f, -0.25f, 0.0f)
-			    : Quaternion::zero();
-			tr.bias.assign(tOut, initBias);
-			tr.vBias.assign(tOut, Quaternion::zero());
-			tr.v2Bias.assign(tOut, Quaternion::zero());
-			tr.gBias.assign(tOut, Quaternion::zero());
+			// Paired modes carry that bias on the first (real / even) part only.
+			if (isSo3Equiv)
+			{
+				tr.bias.assign(tr.qOut, Quaternion(0.5f, 0.5f, -0.25f, 0.0f));
+			}
+			else if (isPaired)
+			{
+				for (unsigned int m = 0u; m + 1u < tr.qOut; m += 2u)
+					tr.bias[m] = Quaternion(0.5f, 0.5f, -0.25f, 0.0f);
+			}
 
 			// Variance-preserving 4D isotropic Quaternion Glorot / He uniform initialization:
 			// E[||w||^2] = 4 * L^2 / 3.
 			//   Glorot: 2 / (Q_in + Q_out) => L = sqrt(3 / (2 * (Q_in + Q_out)))
 			//   He:     2 / Q_in           => L = sqrt(3 / (2 * Q_in))
 			const int actFx = skeleton->getActivationType(t);
-			const bool useHe = !isSo3Equiv &&
+			const bool useHe = !isSo3Equiv && !isPaired &&
 			                   (actMode == static_cast<unsigned int>(QuaternionConfig::ACT_SPLIT)) &&
 			                   trainingConfig.qnn.useHeInitForRelu &&
 			                   (actFx == GMath::RELU || actFx == GMath::LEAKY);
+
+			if (tr.rank > 0u)
+			{
+				// W = U (x) V: the right factor feeds a linear inner layer, the
+				// left factor feeds the activation.
+				const double limitV = sqrt(3.0 / (2.0 * (static_cast<double>(tr.qIn) + static_cast<double>(tr.rank))));
+				const double denomU = useHe
+				    ? (2.0 * static_cast<double>(tr.rank))
+				    : (2.0 * (static_cast<double>(tr.rank) + static_cast<double>(tr.qOut)));
+				const double limitU = sqrt(3.0 / denomU);
+				qnn_fill_uniform(rngEngine, tr.W, limitV, 4u);
+				qnn_fill_uniform(rngEngine, tr.U, limitU, 4u);
+				continue;
+			}
+
 			const double denom = useHe
 			    ? (2.0 * static_cast<double>(tIn))
 			    : (2.0 * (static_cast<double>(tIn) + static_cast<double>(tOut)));
 			const double limit = sqrt(3.0 / denom);
-
-			for (size_t idx = 0u; idx < wCount; ++idx)
-			{
-				tr.W[idx].r = static_cast<float>(glades::rng::uniform_double(rngEngine, -limit, limit));
-				tr.W[idx].i = static_cast<float>(glades::rng::uniform_double(rngEngine, -limit, limit));
-				tr.W[idx].j = static_cast<float>(glades::rng::uniform_double(rngEngine, -limit, limit));
-				tr.W[idx].k = static_cast<float>(glades::rng::uniform_double(rngEngine, -limit, limit));
-			}
+			qnn_fill_uniform(rngEngine, tr.W, limit, 4u);
 		}
+
+		for (size_t b = 0u; b < tensorQnn.attn.size(); ++b)
+		{
+			TensorQNNState::AttentionBlock& blk = tensorQnn.attn[b];
+			const double limit = sqrt(3.0 / (4.0 * static_cast<double>(blk.width)));
+			// Equivariant projections are grade-scalar maps: only (r, i) are used.
+			const unsigned int lanes = isSo3Equiv ? 2u : 4u;
+			qnn_fill_uniform(rngEngine, blk.q.W, limit, lanes);
+			qnn_fill_uniform(rngEngine, blk.k.W, limit, lanes);
+			qnn_fill_uniform(rngEngine, blk.v.W, limit, lanes);
+		}
+
+		// Species embedding: one learned scalar per (species, token quaternion).
+		qnn_fill_uniform(rngEngine, tensorQnn.speciesW, 1.0, 1u);
 
 		tensorQnn.batchCount = 0u;
 		tensorQnn.optimizerStep = 0ULL;
@@ -4158,36 +4127,38 @@ glades::NNetworkStatus glades::NNetwork::saveTensorWeightsToFile(const std::stri
 		write_u32_le(out, qs.outputReadoutMode);
 		write_u32_le(out, qs.layerMode);
 		write_u32_le(out, qs.activationMode);
-		write_u32_le(out, static_cast<unsigned int>(qs.T.size()));
+		write_u32_le(out, qs.normMode);
+		write_u32_le(out, qs.residual);
+		write_u32_le(out, qs.lowRank);
+		write_u32_le(out, qs.speciesCount);
+		write_u32_le(out, qs.tokenCount);
+		write_u32_le(out, qs.attentionBlocks);
+		write_u32_le(out, qs.tokenReadoutMode);
+		// Hidden layer widths; the boundary widths follow from the fields above.
+		const unsigned int hiddenCount = static_cast<unsigned int>(qs.qSizes.size() - 2u);
+		write_u32_le(out, hiddenCount);
+		for (unsigned int l = 0u; l < hiddenCount; ++l)
+			write_u32_le(out, qs.qSizes[l + 1u]);
+
+		// collectParams only hands out the arrays; nothing is modified here.
+		std::vector<TensorQNNState::ParamBlock> blocks;
+		const_cast<TensorQNNState&>(qs).collectParams(blocks);
+		write_u32_le(out, static_cast<unsigned int>(blocks.size()));
 
 		std::vector<float> flat;
-		for (size_t t = 0u; t < qs.T.size(); ++t)
+		for (size_t b = 0u; b < blocks.size(); ++b)
 		{
-			const TensorQNNState::Transition& tr = qs.T[t];
-			write_u32_le(out, tr.qIn);
-			write_u32_le(out, tr.qOut);
-
-			flat.resize(tr.W.size() * 4u);
-			for (size_t i = 0u; i < tr.W.size(); ++i)
+			const std::vector<Quaternion>& w = *blocks[b].w;
+			flat.resize(w.size() * 4u);
+			for (size_t i = 0u; i < w.size(); ++i)
 			{
-				flat[i * 4u + 0u] = tr.W[i].r;
-				flat[i * 4u + 1u] = tr.W[i].i;
-				flat[i * 4u + 2u] = tr.W[i].j;
-				flat[i * 4u + 3u] = tr.W[i].k;
+				flat[i * 4u + 0u] = w[i].r;
+				flat[i * 4u + 1u] = w[i].i;
+				flat[i * 4u + 2u] = w[i].j;
+				flat[i * 4u + 3u] = w[i].k;
 			}
 			if (!write_vec_f32(out, flat))
-				return NNetworkStatus(NNetworkStatus::INTERNAL_ERROR, "saveTensorWeightsToFile: write failed (QNN W)");
-
-			flat.resize(tr.bias.size() * 4u);
-			for (size_t i = 0u; i < tr.bias.size(); ++i)
-			{
-				flat[i * 4u + 0u] = tr.bias[i].r;
-				flat[i * 4u + 1u] = tr.bias[i].i;
-				flat[i * 4u + 2u] = tr.bias[i].j;
-				flat[i * 4u + 3u] = tr.bias[i].k;
-			}
-			if (!write_vec_f32(out, flat))
-				return NNetworkStatus(NNetworkStatus::INTERNAL_ERROR, "saveTensorWeightsToFile: write failed (QNN bias)");
+				return NNetworkStatus(NNetworkStatus::INTERNAL_ERROR, "saveTensorWeightsToFile: write failed (QNN parameters)");
 		}
 
 		out.flush();
@@ -4776,129 +4747,73 @@ glades::NNetworkStatus glades::NNetwork::loadTensorWeightsFromFile(const std::st
 
 	if (netType == TYPE_QNN)
 	{
-		unsigned int realInU = 0u, realOutU = 0u, packModeU = 0u, readoutModeU = 0u;
-		unsigned int layerModeU = 0u, actModeU = 0u, transitionsU = 0u;
-		if (!read_u32_le(in, realInU) ||
-		    !read_u32_le(in, realOutU) ||
-		    !read_u32_le(in, packModeU) ||
-		    !read_u32_le(in, readoutModeU) ||
-		    !read_u32_le(in, layerModeU) ||
-		    !read_u32_le(in, actModeU) ||
-		    !read_u32_le(in, transitionsU))
-			return failStatus(NNetworkStatus::INVALID_STATE, "loadTensorWeightsFromFile: malformed qnn header");
-		if (realInU == 0u || realOutU == 0u || transitionsU == 0u)
+		unsigned int head[13];
+		for (unsigned int i = 0u; i < 13u; ++i)
+		{
+			if (!read_u32_le(in, head[i]))
+				return failStatus(NNetworkStatus::INVALID_STATE, "loadTensorWeightsFromFile: malformed qnn header");
+		}
+		const unsigned int realInU = head[0];
+		const unsigned int realOutU = head[1];
+		if (realInU == 0u || realOutU == 0u)
 			return failStatus(NNetworkStatus::INVALID_STATE, "loadTensorWeightsFromFile: invalid qnn dimensions");
-		if (packModeU > static_cast<unsigned int>(QuaternionConfig::ONE_QUAT_PER_FEATURE) ||
-		    readoutModeU > static_cast<unsigned int>(QuaternionConfig::READOUT_SPLIT_COMPONENTS) ||
-		    layerModeU > static_cast<unsigned int>(QuaternionConfig::LAYER_SO3_EQUIVARIANT) ||
-		    actModeU > static_cast<unsigned int>(QuaternionConfig::ACT_POLAR_TANH))
+		if (head[2] > static_cast<unsigned int>(QuaternionConfig::ONE_QUAT_PER_FEATURE) ||
+		    head[3] > static_cast<unsigned int>(QuaternionConfig::READOUT_VECTOR_PART) ||
+		    head[4] > static_cast<unsigned int>(QuaternionConfig::LAYER_CL3_EQUIVARIANT) ||
+		    head[5] > static_cast<unsigned int>(QuaternionConfig::ACT_POLAR_TANH) ||
+		    head[6] > static_cast<unsigned int>(QuaternionConfig::NORM_LAYER) ||
+		    head[7] > 1u ||
+		    head[12] > static_cast<unsigned int>(QuaternionConfig::TOKEN_READOUT_PER_TOKEN))
 			return failStatus(NNetworkStatus::INVALID_STATE, "loadTensorWeightsFromFile: unsupported qnn mode");
 
-		const size_t transitions = static_cast<size_t>(transitionsU);
-		tensorQnn.reset();
-		tensorQnn.realInputSize = realInU;
-		tensorQnn.realOutSize = realOutU;
-		tensorQnn.inputPackingMode = packModeU;
-		tensorQnn.outputReadoutMode = readoutModeU;
-		tensorQnn.layerMode = layerModeU;
-		tensorQnn.activationMode = actModeU;
-		tensorQnn.T.resize(transitions);
-		tensorQnn.qSizes.clear();
-		tensorQnn.qSizes.reserve(transitions + 1u);
+		QuaternionConfig cfg = trainingConfig.qnn;
+		cfg.inputPacking = static_cast<QuaternionConfig::InputPackingMode>(head[2]);
+		cfg.outputReadout = static_cast<QuaternionConfig::OutputReadoutMode>(head[3]);
+		cfg.layerMode = static_cast<QuaternionConfig::LayerMode>(head[4]);
+		cfg.activationMode = static_cast<QuaternionConfig::ActivationMode>(head[5]);
+		cfg.normMode = static_cast<QuaternionConfig::NormMode>(head[6]);
+		cfg.residual = (head[7] != 0u);
+		cfg.lowRank = head[8];
+		cfg.speciesCount = head[9];
+		cfg.tokenCount = head[10];
+		cfg.attentionBlocks = head[11];
+		cfg.tokenReadout = static_cast<QuaternionConfig::TokenReadoutMode>(head[12]);
+
+		unsigned int hiddenCount = 0u;
+		if (!read_u32_le(in, hiddenCount))
+			return failStatus(NNetworkStatus::INVALID_STATE, "loadTensorWeightsFromFile: malformed qnn header");
+		std::vector<unsigned int> hidden;
+		for (unsigned int l = 0u; l < hiddenCount; ++l)
+		{
+			unsigned int width = 0u;
+			if (!read_u32_le(in, width) || width == 0u)
+				return failStatus(NNetworkStatus::INVALID_STATE, "loadTensorWeightsFromFile: malformed qnn layer widths");
+			hidden.push_back(width);
+		}
+
+		std::string layoutErr;
+		if (!tensorQnn.configure(cfg, realInU, realOutU, hidden, layoutErr))
+			return failStatus(NNetworkStatus::INVALID_STATE, "loadTensorWeightsFromFile: " + layoutErr);
+
+		std::vector<TensorQNNState::ParamBlock> blocks;
+		tensorQnn.collectParams(blocks);
+		unsigned int blockCount = 0u;
+		if (!read_u32_le(in, blockCount) || blockCount != blocks.size())
+			return failStatus(NNetworkStatus::INVALID_STATE, "loadTensorWeightsFromFile: qnn parameter block count mismatch");
 
 		std::vector<float> flat;
-		for (size_t t = 0u; t < transitions; ++t)
+		for (size_t b = 0u; b < blocks.size(); ++b)
 		{
-			unsigned int qInU = 0u, qOutU = 0u;
-			if (!read_u32_le(in, qInU) || !read_u32_le(in, qOutU) || qInU == 0u || qOutU == 0u)
-				return failStatus(NNetworkStatus::INVALID_STATE, "loadTensorWeightsFromFile: malformed qnn transition header");
-			if (t > 0u && qInU != tensorQnn.qSizes.back())
-				return failStatus(NNetworkStatus::INVALID_STATE, "loadTensorWeightsFromFile: qnn transition dimension mismatch");
-
-			TensorQNNState::Transition& tr = tensorQnn.T[t];
-			tr.qIn = qInU;
-			tr.qOut = qOutU;
-
-			if (t == 0u)
-				tensorQnn.qSizes.push_back(qInU);
-			tensorQnn.qSizes.push_back(qOutU);
-
-			size_t wQuatCount = 0u;
-			size_t wFloatCount = 0u;
-			if (!mul_size_checked(static_cast<size_t>(qOutU), static_cast<size_t>(qInU), wQuatCount) ||
-			    !mul_size_checked(wQuatCount, 4u, wFloatCount))
-				return failStatus(NNetworkStatus::INVALID_STATE, "loadTensorWeightsFromFile: QNN W size overflow");
-			if (!read_vec_f32_exact(in, flat, wFloatCount))
-				return failStatus(NNetworkStatus::INVALID_STATE, "loadTensorWeightsFromFile: failed to read QNN W (size mismatch/corrupt)");
-
-			tr.W.resize(wQuatCount);
-			for (size_t i = 0u; i < wQuatCount; ++i)
-			{
-				tr.W[i] = Quaternion(flat[i * 4u + 0u], flat[i * 4u + 1u], flat[i * 4u + 2u], flat[i * 4u + 3u]);
-			}
-
-			size_t bFloatCount = 0u;
-			if (!mul_size_checked(static_cast<size_t>(qOutU), 4u, bFloatCount))
-				return failStatus(NNetworkStatus::INVALID_STATE, "loadTensorWeightsFromFile: QNN bias size overflow");
-			if (!read_vec_f32_exact(in, flat, bFloatCount))
-				return failStatus(NNetworkStatus::INVALID_STATE, "loadTensorWeightsFromFile: failed to read QNN bias (size mismatch/corrupt)");
-
-			tr.bias.resize(static_cast<size_t>(qOutU));
-			for (size_t i = 0u; i < static_cast<size_t>(qOutU); ++i)
-			{
-				tr.bias[i] = Quaternion(flat[i * 4u + 0u], flat[i * 4u + 1u], flat[i * 4u + 2u], flat[i * 4u + 3u]);
-			}
-
-			tr.vW.assign(wQuatCount, Quaternion::zero());
-			tr.v2W.assign(wQuatCount, Quaternion::zero());
-			tr.gW.assign(wQuatCount, Quaternion::zero());
-			tr.vBias.assign(static_cast<size_t>(qOutU), Quaternion::zero());
-			tr.v2Bias.assign(static_cast<size_t>(qOutU), Quaternion::zero());
-			tr.gBias.assign(static_cast<size_t>(qOutU), Quaternion::zero());
+			std::vector<Quaternion>& w = *blocks[b].w;
+			if (!read_vec_f32_exact(in, flat, w.size() * 4u))
+				return failStatus(NNetworkStatus::INVALID_STATE, "loadTensorWeightsFromFile: failed to read QNN parameters (size mismatch/corrupt)");
+			for (size_t i = 0u; i < w.size(); ++i)
+				w[i] = Quaternion(flat[i * 4u + 0u], flat[i * 4u + 1u], flat[i * 4u + 2u], flat[i * 4u + 3u]);
 		}
-
-		const bool isSo3Equiv = (layerModeU == static_cast<unsigned int>(QuaternionConfig::LAYER_SO3_EQUIVARIANT));
-		tensorQnn.z.resize(tensorQnn.qSizes.size());
-		tensorQnn.a.resize(tensorQnn.qSizes.size());
-		tensorQnn.delta.resize(tensorQnn.qSizes.size());
-		if (isSo3Equiv)
-		{
-			tensorQnn.eqL.resize(tensorQnn.qSizes.size());
-			tensorQnn.eqR.resize(tensorQnn.qSizes.size());
-		}
-		for (size_t li = 0u; li < tensorQnn.qSizes.size(); ++li)
-		{
-			tensorQnn.a[li].assign(tensorQnn.qSizes[li], Quaternion::zero());
-			tensorQnn.delta[li].assign(tensorQnn.qSizes[li], Quaternion::zero());
-			if (li == 0u)
-			{
-				tensorQnn.z[li].clear();
-				if (isSo3Equiv)
-				{
-					tensorQnn.eqL[li].clear();
-					tensorQnn.eqR[li].clear();
-				}
-			}
-			else
-			{
-				tensorQnn.z[li].assign(tensorQnn.qSizes[li], Quaternion::zero());
-				if (isSo3Equiv)
-				{
-					tensorQnn.eqL[li].assign(tensorQnn.qSizes[li], Quaternion::zero());
-					tensorQnn.eqR[li].assign(tensorQnn.qSizes[li], Quaternion::zero());
-				}
-			}
-		}
-		tensorQnn.outReadout.assign(realOutU, 0.0f);
-		tensorQnn.batchCount = 0u;
-		tensorQnn.optimizerStep = 0ULL;
 		tensorQnn.initialized = true;
 
-		// Synchronize QNN boundary & architecture config with the loaded weights.
-		trainingConfig.qnn.inputPacking = static_cast<QuaternionConfig::InputPackingMode>(packModeU);
-		trainingConfig.qnn.outputReadout = static_cast<QuaternionConfig::OutputReadoutMode>(readoutModeU);
-		trainingConfig.qnn.layerMode = static_cast<QuaternionConfig::LayerMode>(layerModeU);
-		trainingConfig.qnn.activationMode = static_cast<QuaternionConfig::ActivationMode>(actModeU);
+		// Synchronize the QNN layout config with the loaded weights.
+		trainingConfig.qnn = cfg;
 		return NNetworkStatus(NNetworkStatus::OK, std::string());
 	}
 

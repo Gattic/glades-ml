@@ -24,6 +24,7 @@ set(Networks_src_files
 	sgd_lstm.cpp
 	sgd_cnn.cpp
 	sgd_qnn.cpp
+	qnn_state.cpp
 	sgd_transformer.cpp
 	transformer_train_detail.cpp
 	atlas_optimizer.cpp

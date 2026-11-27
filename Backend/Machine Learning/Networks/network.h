@@ -83,6 +83,7 @@ class Connection;
 
 void GANUnitTest();
 void QNNUnitTest();
+void QNNExtUnitTest();
 
 namespace glades {
 
@@ -108,6 +109,7 @@ private:
 	friend DeconvScratchArena;
 	friend void ::GANUnitTest();
 	friend void ::QNNUnitTest();
+	friend void ::QNNExtUnitTest();
 
 public:
 	struct TrainerRunDiagnostics
@@ -1140,14 +1142,27 @@ private:
 		unsigned int outputReadoutMode;
 		unsigned int layerMode;
 		unsigned int activationMode;
-		// Quaternion layer widths: [Q_in, H_1, ..., H_L, Q_out]
+		unsigned int normMode;
+		unsigned int residual;        // 0/1
+		unsigned int lowRank;         // requested inner rank (0 = full rank)
+		unsigned int speciesCount;    // 0 = no species embedding
+		unsigned int tokenCount;      // >= 1; 1 = dense network
+		unsigned int attentionBlocks;
+		unsigned int tokenReadoutMode;
+		// Per-token quaternion layer widths: [Q_tok, H_1, ..., H_L, Q_out].
+		// Q_out is per token for TOKEN_READOUT_PER_TOKEN, otherwise for the row.
 		std::vector<unsigned int> qSizes;
 
 		struct Transition
 		{
 			unsigned int qIn;
 			unsigned int qOut;
-			// Row-major [qOut][qIn]
+			// 0: W is the full [qOut][qIn] matrix.
+			// r > 0: low-rank Hamilton factorization, W is the right factor
+			// [r][qIn] and U the left factor [qOut][r].
+			unsigned int rank;
+			// Row-major. Paired layer modes store two quaternions (left map,
+			// right map) per (node_out, node_in): [(qOut/2)*(qIn/2)*2].
 			std::vector<Quaternion> W;
 			std::vector<Quaternion> vW;   // momentum / Adam first moment m
 			std::vector<Quaternion> v2W;  // Adam second moment v
@@ -1158,18 +1173,83 @@ private:
 			std::vector<Quaternion> v2Bias;
 			std::vector<Quaternion> gBias;
 
-			Transition() : qIn(0u), qOut(0u) {}
+			std::vector<Quaternion> U;
+			std::vector<Quaternion> vU;
+			std::vector<Quaternion> v2U;
+			std::vector<Quaternion> gU;
+
+			Transition() : qIn(0u), qOut(0u), rank(0u) {}
 		};
 
 		std::vector<Transition> T;
 
-		// Per-sample forward/backward scratch buffers (quaternion nodes per layer)
+		// Self-attention sub-layer applied after hidden layer `layer`.
+		// q/k/v are bias-free [width][width] projections.
+		struct AttentionBlock
+		{
+			unsigned int layer;
+			unsigned int width;
+			Transition q;
+			Transition k;
+			Transition v;
+			// Scratch: projections [token][width] and weights [token][token].
+			std::vector<Quaternion> Q;
+			std::vector<Quaternion> K;
+			std::vector<Quaternion> V;
+			std::vector<float> alpha;
+
+			AttentionBlock() : layer(0u), width(0u) {}
+		};
+
+		std::vector<AttentionBlock> attn;
+
+		// Species scalar embedding table [speciesCount][Q_tok]; only .r is used.
+		std::vector<Quaternion> speciesW;
+		std::vector<Quaternion> speciesVW;
+		std::vector<Quaternion> speciesV2W;
+		std::vector<Quaternion> speciesGW;
+
+		// One trainable array with its optimizer state. `layer` selects the
+		// skeleton's learning rate / momentum / weight decay.
+		struct ParamBlock
+		{
+			std::vector<Quaternion>* w;
+			std::vector<Quaternion>* m;
+			std::vector<Quaternion>* v;
+			std::vector<Quaternion>* g;
+			unsigned int layer;
+			bool decay;
+
+			ParamBlock(std::vector<Quaternion>& w_,
+			           std::vector<Quaternion>& m_,
+			           std::vector<Quaternion>& v_,
+			           std::vector<Quaternion>& g_,
+			           unsigned int layer_,
+			           bool decay_)
+			    : w(&w_), m(&m_), v(&v_), g(&g_), layer(layer_), decay(decay_)
+			{
+			}
+		};
+
+		// Per-sample forward/backward scratch, indexed [layer][token * width + node].
 		std::vector< std::vector<Quaternion> > z;     // pre-activations (layers 1..L+1)
 		std::vector< std::vector<Quaternion> > a;     // activations (layers 0..L+1)
 		std::vector< std::vector<Quaternion> > delta; // dL/dz (layers 1..L+1) and dL/da[0]
-		// Equivariant bilinear factor caches (allocated only when layerMode == LAYER_SO3_EQUIVARIANT)
+		// Bilinear factor caches (equivariant layer modes only)
 		std::vector< std::vector<Quaternion> > eqL;
 		std::vector< std::vector<Quaternion> > eqR;
+		// Hidden-layer intermediates, allocated only for layers that need them:
+		// activation output, attention input, and normalization input.
+		std::vector< std::vector<Quaternion> > actOut;
+		std::vector< std::vector<Quaternion> > attnIn;
+		std::vector< std::vector<Quaternion> > preNorm;
+		// Low-rank inner activations per transition [token * rank + k].
+		std::vector< std::vector<Quaternion> > lrMid;
+		// Pooled-mean readout input and its gradient (tokenCount > 1, pooled).
+		std::vector<Quaternion> pooled;
+		std::vector<Quaternion> pooledGrad;
+		std::vector<unsigned char> tokenValid;
+		std::vector<unsigned int> speciesIds;
 
 		// Scalar output readout buffer (length realOutSize)
 		std::vector<float> outReadout;
@@ -1185,31 +1265,46 @@ private:
 		      outputReadoutMode(0u),
 		      layerMode(0u),
 		      activationMode(0u),
+		      normMode(0u),
+		      residual(0u),
+		      lowRank(0u),
+		      speciesCount(0u),
+		      tokenCount(1u),
+		      attentionBlocks(0u),
+		      tokenReadoutMode(0u),
 		      batchCount(0u),
 		      optimizerStep(0ULL)
 		{
 		}
 
-		void reset()
+		void reset();
+
+		// Validates the configuration, derives qSizes and allocates every
+		// parameter array (zero-filled) and scratch buffer. `hidden` holds the
+		// skeleton's hidden layer sizes.
+		bool configure(const QuaternionConfig& cfg,
+		               unsigned int realIn,
+		               unsigned int realOut,
+		               const std::vector<unsigned int>& hidden,
+		               std::string& err);
+
+		// True when the state was configured for exactly this shape.
+		bool matches(const QuaternionConfig& cfg,
+		             unsigned int realIn,
+		             unsigned int realOut,
+		             const std::vector<unsigned int>& hidden) const;
+
+		// Every trainable array in a fixed order: per transition W, bias, [U];
+		// then per attention block q, k, v; then the species table.
+		void collectParams(std::vector<ParamBlock>& out);
+
+		bool isPaired() const { return quaternionLayerModeIsPaired(layerMode); }
+		bool pooledReadout() const
 		{
-			initialized = false;
-			realInputSize = 0u;
-			realOutSize = 0u;
-			inputPackingMode = 0u;
-			outputReadoutMode = 0u;
-			layerMode = 0u;
-			activationMode = 0u;
-			qSizes.clear();
-			T.clear();
-			z.clear();
-			a.clear();
-			delta.clear();
-			eqL.clear();
-			eqR.clear();
-			outReadout.clear();
-			batchCount = 0u;
-			optimizerStep = 0ULL;
+			return tokenReadoutMode == static_cast<unsigned int>(QuaternionConfig::TOKEN_READOUT_POOLED_MEAN);
 		}
+		bool layerHasResidual(unsigned int layer) const;
+		const AttentionBlock* attentionAfter(unsigned int layer) const;
 	};
 
 	TensorQNNState tensorQnn;
