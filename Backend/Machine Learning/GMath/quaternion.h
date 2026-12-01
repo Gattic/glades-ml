@@ -295,10 +295,17 @@ enum QuaternionInputPackingMode
 enum QuaternionOutputReadoutMode
 {
 	// One output quaternion per scalar output (Q_out = D_out); read/write .r.
+	// Paired layer modes use one node per scalar output (Q_out = 2 * D_out) and
+	// read the invariant scalar of the node's first quaternion.
 	QUAT_READOUT_REAL_PART = 0,
 	// Pack up to 4 scalar outputs into each output quaternion's (r, i, j, k) lanes:
 	// Q_out = ceil(D_out / 4).
-	QUAT_READOUT_SPLIT_COMPONENTS = 1
+	QUAT_READOUT_SPLIT_COMPONENTS = 1,
+	// Pack up to 3 scalar outputs into each output quaternion's imaginary (i, j, k)
+	// lanes: Q_out = ceil(D_out / 3). The real lane is never read, so every output
+	// triple is a pure 3D vector that rotates with the input under the
+	// equivariant layer modes.
+	QUAT_READOUT_VECTOR_PART = 2
 };
 
 enum QuaternionLayerMode
@@ -310,8 +317,27 @@ enum QuaternionLayerMode
 	//   R_m = (b_m.i + sum_n W.j * a_n.r, sum_n W.k * a_n.vec)
 	//   z_m = (b_m.j, 0, 0, 0) + L_m (x) R_m
 	// Satisfies z_m(u a u*) = u z_m(a) u* identically for all unit quaternions u in S^3.
-	QUAT_LAYER_SO3_EQUIVARIANT = 1
+	QUAT_LAYER_SO3_EQUIVARIANT = 1,
+	// Paired bilinear transitions: every node is two consecutive quaternions
+	// (q1, q2) = q1 + iota q2 over a commutative ring (see qnn_ops.h).
+	//
+	// Dual quaternions (iota^2 = 0): q1 = (s_r, omega), q2 = (s_d, v). Features
+	// transform under the adjoint action x -> sigma x sigma^-1 of a unit dual
+	// quaternion sigma (twists, Plucker lines, poses under a frame change), and
+	// the layer commutes with that action: SE(3)-equivariant.
+	QUAT_LAYER_SE3_DUAL_EQUIVARIANT = 2,
+	// Cl(3,0) multivectors (iota = central pseudoscalar, iota^2 = -1):
+	// q1 = (scalar, bivector), q2 = (pseudoscalar, vector). Rotations conjugate
+	// both parts and parity negates q2; the layer commutes with both:
+	// O(3)-equivariant.
+	QUAT_LAYER_CL3_EQUIVARIANT = 3
 };
+
+inline bool quaternionLayerModeIsPaired(unsigned int layerMode)
+{
+	return (layerMode == static_cast<unsigned int>(QUAT_LAYER_SE3_DUAL_EQUIVARIANT)) ||
+	       (layerMode == static_cast<unsigned int>(QUAT_LAYER_CL3_EQUIVARIANT));
+}
 
 enum QuaternionActivationMode
 {
@@ -319,6 +345,33 @@ enum QuaternionActivationMode
 	QUAT_ACT_SPLIT = 0,
 	// SO(3)-equivariant polar tanh on hidden layers: Phi(z) = (tanh(||z||)/||z||) * z.
 	QUAT_ACT_POLAR_TANH = 1
+};
+
+// Hidden-layer normalization. Both rescale by a symmetry-invariant scalar, so
+// they preserve the equivariance of the equivariant layer modes.
+enum QuaternionNormMode
+{
+	QUAT_NORM_NONE = 0,
+	// Rotor renormalization: project every hidden node onto the unit sphere.
+	QUAT_NORM_ROTOR = 1,
+	// Quaternion LayerNorm: divide a layer by the RMS of its node norms.
+	QUAT_NORM_LAYER = 2
+};
+
+enum QuaternionTokenReadoutMode
+{
+	// Mean over valid tokens, then one output transition.
+	QUAT_TOKEN_READOUT_POOLED_MEAN = 0,
+	// One output transition per token; the real output row is the concatenation.
+	QUAT_TOKEN_READOUT_PER_TOKEN = 1
+};
+
+// Test-time storage precision for the reduced-precision equivariance probe.
+enum QuaternionEvalPrecision
+{
+	QUAT_EVAL_FP32 = 0,
+	QUAT_EVAL_BF16 = 1,
+	QUAT_EVAL_FP16 = 2
 };
 
 inline unsigned int quaternionInputCount(unsigned int realFeatureCount, QuaternionInputPackingMode packing)
@@ -332,7 +385,34 @@ inline unsigned int quaternionOutputCount(unsigned int realOutputCount, Quaterni
 {
 	if (realOutputCount == 0u)
 		return 0u;
-	return (readout == QUAT_READOUT_SPLIT_COMPONENTS) ? ((realOutputCount + 3u) / 4u) : realOutputCount;
+	if (readout == QUAT_READOUT_SPLIT_COMPONENTS)
+		return (realOutputCount + 3u) / 4u;
+	if (readout == QUAT_READOUT_VECTOR_PART)
+		return (realOutputCount + 2u) / 3u;
+	return realOutputCount;
+}
+
+// Location of real output k inside the output quaternions for a readout mode.
+inline void quaternionReadoutSlot(unsigned int k,
+                                  QuaternionOutputReadoutMode readout,
+                                  unsigned int& qIdx,
+                                  unsigned int& lane)
+{
+	if (readout == QUAT_READOUT_SPLIT_COMPONENTS)
+	{
+		qIdx = k / 4u;
+		lane = k % 4u;
+	}
+	else if (readout == QUAT_READOUT_VECTOR_PART)
+	{
+		qIdx = k / 3u;
+		lane = 1u + (k % 3u);
+	}
+	else
+	{
+		qIdx = k;
+		lane = 0u;
+	}
 }
 
 inline void encodeRealToQuaternions(const float* src,
@@ -391,6 +471,17 @@ inline void encodeTargetsToQuaternions(const float* src,
 			dst[qIdx].setComponent(k % 4u, y);
 		}
 	}
+	else if (readout == QUAT_READOUT_VECTOR_PART)
+	{
+		for (unsigned int k = 0u; k < realOutCount; ++k)
+		{
+			const unsigned int qIdx = k / 3u;
+			if (qIdx >= qOut)
+				break;
+			const float y = (src && (k < srcSize)) ? src[k] : 0.0f;
+			dst[qIdx].setComponent(1u + (k % 3u), y);
+		}
+	}
 	else
 	{
 		for (unsigned int k = 0u; k < realOutCount && k < qOut; ++k)
@@ -415,6 +506,14 @@ inline void decodeQuaternionsToReal(const Quaternion* src,
 		{
 			const unsigned int qIdx = k / 4u;
 			dst[k] = (src && qIdx < qOut) ? src[qIdx].component(k % 4u) : 0.0f;
+		}
+	}
+	else if (readout == QUAT_READOUT_VECTOR_PART)
+	{
+		for (unsigned int k = 0u; k < realOutCount; ++k)
+		{
+			const unsigned int qIdx = k / 3u;
+			dst[k] = (src && qIdx < qOut) ? src[qIdx].component(1u + (k % 3u)) : 0.0f;
 		}
 	}
 	else

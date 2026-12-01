@@ -22,6 +22,22 @@ static bool syncBlockingBufferOp()
 	return synchronizeComputeStream() && synchronizeTransferStream();
 }
 
+// Plain cudaMemcpy(..., cudaMemcpyHostToDevice) on stream 0 returns asynchronously
+// for small/pageable host buffers while the DMA is still queued on stream 0.
+// Non-blocking compute/transfer streams do not synchronize with stream 0, so
+// subsequent kernels on computeStream() can race ahead of the H2D copy.
+// Enqueue on computeStream() and synchronize it before returning so both the
+// host source buffer and device destination are strictly ordered.
+static bool blockingUploadBytes(void* dst, const void* src, size_t bytes)
+{
+	if (!syncBlockingBufferOp())
+		return false;
+	cudaStream_t stream = computeStream();
+	if (cudaMemcpyAsync(dst, src, bytes, cudaMemcpyHostToDevice, stream) != cudaSuccess)
+		return false;
+	return cudaStreamSynchronize(stream) == cudaSuccess;
+}
+
 } // namespace
 
 // ---- float specialization ----
@@ -88,10 +104,7 @@ bool GpuBuffer<float>::upload(const float* src, size_t count)
 		count = n;
 	if (count > n)
 		return false;
-	if (!syncBlockingBufferOp())
-		return false;
-	cudaError_t err = cudaMemcpy(d_ptr, src, count * sizeof(float), cudaMemcpyHostToDevice);
-	return err == cudaSuccess;
+	return blockingUploadBytes(d_ptr, src, count * sizeof(float));
 }
 
 template <>
@@ -198,10 +211,7 @@ bool GpuBuffer<int>::upload(const int* src, size_t count)
 		count = n;
 	if (count > n)
 		return false;
-	if (!syncBlockingBufferOp())
-		return false;
-	cudaError_t err = cudaMemcpy(d_ptr, src, count * sizeof(int), cudaMemcpyHostToDevice);
-	return err == cudaSuccess;
+	return blockingUploadBytes(d_ptr, src, count * sizeof(int));
 }
 
 template <>
@@ -308,10 +318,7 @@ bool GpuBuffer<uint16_t>::upload(const uint16_t* src, size_t count)
 		count = n;
 	if (count > n)
 		return false;
-	if (!syncBlockingBufferOp())
-		return false;
-	cudaError_t err = cudaMemcpy(d_ptr, src, count * sizeof(uint16_t), cudaMemcpyHostToDevice);
-	return err == cudaSuccess;
+	return blockingUploadBytes(d_ptr, src, count * sizeof(uint16_t));
 }
 
 template <>
@@ -418,10 +425,7 @@ bool GpuBuffer<unsigned int>::upload(const unsigned int* src, size_t count)
 		count = n;
 	if (count > n)
 		return false;
-	if (!syncBlockingBufferOp())
-		return false;
-	cudaError_t err = cudaMemcpy(d_ptr, src, count * sizeof(unsigned int), cudaMemcpyHostToDevice);
-	return err == cudaSuccess;
+	return blockingUploadBytes(d_ptr, src, count * sizeof(unsigned int));
 }
 
 template <>
@@ -528,10 +532,7 @@ bool GpuBuffer<unsigned char>::upload(const unsigned char* src, size_t count)
 		count = n;
 	if (count > n)
 		return false;
-	if (!syncBlockingBufferOp())
-		return false;
-	cudaError_t err = cudaMemcpy(d_ptr, src, count * sizeof(unsigned char), cudaMemcpyHostToDevice);
-	return err == cudaSuccess;
+	return blockingUploadBytes(d_ptr, src, count * sizeof(unsigned char));
 }
 
 template <>
@@ -626,8 +627,7 @@ bool GpuBuffer<int8_t>::upload(const int8_t* src, size_t count)
 	if (!d_ptr || !src) return false;
 	if (count == 0) count = n;
 	if (count > n) return false;
-	if (!syncBlockingBufferOp()) return false;
-	return cudaMemcpy(d_ptr, src, count * sizeof(int8_t), cudaMemcpyHostToDevice) == cudaSuccess;
+	return blockingUploadBytes(d_ptr, src, count * sizeof(int8_t));
 }
 
 template <>

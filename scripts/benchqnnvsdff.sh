@@ -43,6 +43,8 @@ Options:
                                         orbital_kepler_id, orbital_kepler_ood
                                Aliases: tier1, tier2, all, so3_comp, parity3,
                                         mol_pes, mol_chiral, orbital_slater, orbital_kepler
+                               The groups augment, tier3, tier4 and scaling belong to
+                               scripts/benchqnneval.sh and are rejected here.
   --models LIST                Comma-separated model IDs to run (default: all for selected tasks)
   --out-dir PATH               Directory for results.tsv and report.md
                                (default: artifacts/bench_qnn_vs_dff_<timestamp>)
@@ -112,6 +114,15 @@ while [[ $# -gt 0 ]]; do
 			;;
 	esac
 done
+
+# The evaluation-program groups (rotation-augmentation ablation, real-data
+# tiers, compute studies) have their own worker, driver and options.
+case ",$TASKS_CSV," in
+	*,augment,*|*,tier3,*|*,tier4,*|*,scaling,*)
+		echo "ERROR: the groups augment, tier3, tier4 and scaling are run by scripts/benchqnneval.sh (see scripts/benchqnneval/README.md)." >&2
+		exit 2
+		;;
+esac
 
 expand_task_aliases() {
 	local raw="$1"

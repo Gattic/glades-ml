@@ -720,6 +720,65 @@ static bool read_kv_manifest(const std::string& manifestPath, ModelManifest& m)
 				m.hasTrainingConfig = true;
 			}
 		}
+		else if (key == "training.qnn.normMode")
+		{
+			int v = 0;
+			if (parse_int_strict(val, v))
+			{
+				m.trainingConfig.qnn.normMode = static_cast<glades::QuaternionConfig::NormMode>(v);
+				m.hasTrainingConfig = true;
+			}
+		}
+		else if (key == "training.qnn.residual")
+		{
+			int v = 0;
+			if (parse_int_strict(val, v)) { m.trainingConfig.qnn.residual = (v != 0); m.hasTrainingConfig = true; }
+		}
+		else if (key == "training.qnn.lowRank")
+		{
+			int v = 0;
+			if (parse_int_strict(val, v) && v >= 0)
+			{
+				m.trainingConfig.qnn.lowRank = static_cast<unsigned int>(v);
+				m.hasTrainingConfig = true;
+			}
+		}
+		else if (key == "training.qnn.speciesCount")
+		{
+			int v = 0;
+			if (parse_int_strict(val, v) && v >= 0)
+			{
+				m.trainingConfig.qnn.speciesCount = static_cast<unsigned int>(v);
+				m.hasTrainingConfig = true;
+			}
+		}
+		else if (key == "training.qnn.tokenCount")
+		{
+			int v = 0;
+			if (parse_int_strict(val, v) && v >= 0)
+			{
+				m.trainingConfig.qnn.tokenCount = static_cast<unsigned int>(v);
+				m.hasTrainingConfig = true;
+			}
+		}
+		else if (key == "training.qnn.attentionBlocks")
+		{
+			int v = 0;
+			if (parse_int_strict(val, v) && v >= 0)
+			{
+				m.trainingConfig.qnn.attentionBlocks = static_cast<unsigned int>(v);
+				m.hasTrainingConfig = true;
+			}
+		}
+		else if (key == "training.qnn.tokenReadout")
+		{
+			int v = 0;
+			if (parse_int_strict(val, v))
+			{
+				m.trainingConfig.qnn.tokenReadout = static_cast<glades::QuaternionConfig::TokenReadoutMode>(v);
+				m.hasTrainingConfig = true;
+			}
+		}
 		else if (key == "training.qnn.useHeInitForRelu")
 		{
 			int v = 0;
@@ -1255,6 +1314,13 @@ static glades::NNetworkStatus write_model_package_manifest(const ModelPackagePat
 	out << "training.qnn.layerMode=" << static_cast<int>(trainingConfig.qnn.layerMode) << "\n";
 	out << "training.qnn.activationMode=" << static_cast<int>(trainingConfig.qnn.activationMode) << "\n";
 	out << "training.qnn.useHeInitForRelu=" << (trainingConfig.qnn.useHeInitForRelu ? 1 : 0) << "\n";
+	out << "training.qnn.normMode=" << static_cast<int>(trainingConfig.qnn.normMode) << "\n";
+	out << "training.qnn.residual=" << (trainingConfig.qnn.residual ? 1 : 0) << "\n";
+	out << "training.qnn.lowRank=" << trainingConfig.qnn.lowRank << "\n";
+	out << "training.qnn.speciesCount=" << trainingConfig.qnn.speciesCount << "\n";
+	out << "training.qnn.tokenCount=" << trainingConfig.qnn.tokenCount << "\n";
+	out << "training.qnn.attentionBlocks=" << trainingConfig.qnn.attentionBlocks << "\n";
+	out << "training.qnn.tokenReadout=" << static_cast<int>(trainingConfig.qnn.tokenReadout) << "\n";
 
 	out << "tokenizer.present=" << (tokenizerWrite.present ? 1 : 0) << "\n";
 	if (tokenizerWrite.present && tokenizerArtifacts)
