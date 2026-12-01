@@ -160,7 +160,7 @@ bool apply_override(Arm& arm, const std::string& text)
 	return true;
 }
 
-int run_pair(const TaskSpec& spec, const Arm& arm, unsigned int seeds,
+int run_pair(const TaskSpec& spec, const Arm& arm, unsigned int seeds, unsigned int seedOffset,
              const std::string& dataDir, double epochScale)
 {
 	shmea::GLogger quietLogger(shmea::GLogger::LOG_FATAL);
@@ -178,7 +178,7 @@ int run_pair(const TaskSpec& spec, const Arm& arm, unsigned int seeds,
 
 	for (unsigned int s = 0u; s < seeds; ++s)
 	{
-		const uint64_t seed = 1000ULL + static_cast<uint64_t>(s);
+		const uint64_t seed = 1000ULL + static_cast<uint64_t>(seedOffset + s);
 		TaskData task;
 		TaskModelHints hints;
 		std::string err;
@@ -317,6 +317,7 @@ int main(int argc, char** argv)
 	std::string armId;
 	std::string dataDir = "artifacts/qnn-datasets/prepared";
 	unsigned int seeds = 10u;
+	unsigned int seedOffset = 0u;
 	double epochScale = 1.0;
 	std::string overrideText;
 	std::string finSplit = "test";
@@ -333,6 +334,8 @@ int main(int argc, char** argv)
 			armId = argv[++i];
 		else if (std::strcmp(argv[i], "--seeds") == 0 && i + 1 < argc)
 			seeds = static_cast<unsigned int>(std::atoi(argv[++i]));
+		else if (std::strcmp(argv[i], "--seed-offset") == 0 && i + 1 < argc)
+			seedOffset = static_cast<unsigned int>(std::atoi(argv[++i]));
 		else if (std::strcmp(argv[i], "--data-dir") == 0 && i + 1 < argc)
 			dataDir = argv[++i];
 		else if (std::strcmp(argv[i], "--epoch-scale") == 0 && i + 1 < argc)
@@ -387,7 +390,7 @@ int main(int argc, char** argv)
 				std::fprintf(stderr, "ERROR: malformed --override: %s\n", overrideText.c_str());
 				return 1;
 			}
-			return run_pair(tasks[t], arms[a], seeds, dataDir, epochScale);
+			return run_pair(tasks[t], arms[a], seeds, seedOffset, dataDir, epochScale);
 		}
 	}
 	std::fprintf(stderr, "ERROR: unknown (task, arm) pair: (%s, %s)\n", taskName.c_str(), armId.c_str());
