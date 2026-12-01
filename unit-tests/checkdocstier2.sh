@@ -2,9 +2,9 @@
 # Asserts that the Tier 2 tables in docs/qnn-vs-dff.md match the isolated
 # benchmark JSON emitted by the QNN-vs-DFF harness.
 #
-# The harness emits one JSON object per (task, model) run:
+# The harness emits a JSON array of per-run objects:
 #   bash scripts/benchqnnvsdff.sh --tasks tier2 --json --out-dir DIR
-# produces DIR/results.json.
+# produces DIR/results.json (legacy NDJSON snapshots are also supported).
 #
 # Usage:
 #   bash unit-tests/checkdocstier2.sh                 # use committed snapshot
@@ -30,7 +30,7 @@ Verifies that the Tier 2 (SO(3)-symmetric molecular & orbital) tables in
 docs/qnn-vs-dff.md match the benchmark JSON output.
 
 Options:
-  --json PATH    Compare against PATH (JSON Lines, one object per run)
+  --json PATH    Compare against PATH (JSON array or legacy NDJSON, one object per run)
   --generate     Re-run the Tier 2 benchmarks via scripts/benchqnnvsdff.sh
                  and compare against the freshly generated JSON
   --help, -h     Show this message
@@ -102,12 +102,23 @@ doc_path, json_path = sys.argv[1], sys.argv[2]
 # ---------------------------------------------------------------- benchmark JSON
 records = {}
 with open(json_path, "r", encoding="utf-8") as fh:
-    for line in fh:
-        line = line.strip()
-        if not line:
-            continue
-        obj = json.loads(line)
-        records[(obj["task"], obj["model_id"])] = obj
+    raw = fh.read().strip()
+if raw:
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            parsed = [parsed]
+        elif not isinstance(parsed, list):
+            raise ValueError("expected JSON object or array")
+        for obj in parsed:
+            records[(obj["task"], obj["model_id"])] = obj
+    except json.JSONDecodeError:
+        for line in raw.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            obj = json.loads(line)
+            records[(obj["task"], obj["model_id"])] = obj
 
 if not records:
     sys.stderr.write("ERROR: benchmark JSON contains no records: %s\n" % json_path)

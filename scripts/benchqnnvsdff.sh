@@ -46,8 +46,9 @@ Options:
   --models LIST                Comma-separated model IDs to run (default: all for selected tasks)
   --out-dir PATH               Directory for results.tsv and report.md
                                (default: artifacts/bench_qnn_vs_dff_<timestamp>)
-  --json                       Emit one JSON object per (task, model) run into
-                               results.json instead of results.tsv/report.md
+  --json                       Emit a strict JSON array of per-run objects into results.json
+                               instead of results.tsv/report.md (non-JSON stdout such as
+                               [CSV] loader lines is routed to results.log or stderr)
   --no-artifacts               Do not save artifacts under artifacts/ (print tables to stdout only)
   --skip-build                 Skip building glades and the benchmark runner
   --predict-repeats-xor N      Full-split net.test() repeats for truth-table tasks (default: 100)
@@ -243,10 +244,23 @@ else
 fi
 mkdir -p "$RUN_OUT_DIR"
 
+LOG_FILE=""
+if [[ "$NO_ARTIFACTS" -eq 0 ]]; then
+	LOG_FILE="$RUN_OUT_DIR/results.log"
+	: > "$LOG_FILE"
+fi
+
+JSON_STAGE_FILE=""
 if [[ "$JSON_MODE" -eq 1 ]]; then
+	if ! command -v python3 >/dev/null 2>&1; then
+		echo "ERROR: python3 is required for --json mode." >&2
+		exit 1
+	fi
 	TSV_FILE="$RUN_OUT_DIR/results.json"
+	JSON_STAGE_FILE="$TMP_WORKDIR/results.jsonl"
 	REPORT_FILE=""
 	: > "$TSV_FILE"
+	: > "$JSON_STAGE_FILE"
 else
 	TSV_FILE="$RUN_OUT_DIR/results.tsv"
 	REPORT_FILE="$RUN_OUT_DIR/report.md"
@@ -310,6 +324,7 @@ for line in "${ALL_PAIRS[@]}"; do
 	esac
 
 	echo "[benchqnnvsdff] ($IDX/$SELECTED_COUNT) task=$task model=$model_id ($label)" >&2
+	run_stdout="$TMP_WORKDIR/run_${IDX}.stdout"
 	(
 		cd "$TMP_WORKDIR"
 		json_flag=()
@@ -323,7 +338,62 @@ for line in "${ALL_PAIRS[@]}"; do
 			--repo-data-dir "$REPO_DATA_DIR" \
 			--predict-repeats "$repeats" \
 			"${json_flag[@]}"
-	) >> "$TSV_FILE"
+	) > "$run_stdout"
+
+	if [[ "$JSON_MODE" -eq 1 ]]; then
+		python3 - "$run_stdout" "$JSON_STAGE_FILE" "$LOG_FILE" "$task" "$model_id" <<'PY'
+import json
+import sys
+
+stdout_path, stage_path, log_path, task, model_id = sys.argv[1:6]
+json_lines = []
+non_json_lines = []
+with open(stdout_path, "r", encoding="utf-8", errors="replace") as fh:
+    for raw_line in fh:
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("{"):
+            try:
+                obj = json.loads(stripped)
+                if isinstance(obj, dict):
+                    json_lines.append(json.dumps(obj))
+                    continue
+            except Exception:
+                pass
+        non_json_lines.append(raw_line)
+
+if non_json_lines:
+    if log_path:
+        with open(log_path, "a", encoding="utf-8") as lf:
+            lf.writelines(non_json_lines)
+    else:
+        sys.stderr.writelines(non_json_lines)
+
+if not json_lines:
+    sys.stderr.write(
+        "ERROR: bench_qnn_vs_dff --json emitted no JSON object for task=%s model=%s\n"
+        % (task, model_id)
+    )
+    sys.exit(1)
+
+with open(stage_path, "a", encoding="utf-8") as sf:
+    for jl in json_lines:
+        sf.write(jl + "\n")
+PY
+	else
+		while IFS= read -r out_line; do
+			if [[ "$out_line" == "[CSV] "* ]]; then
+				if [[ -n "$LOG_FILE" ]]; then
+					printf '%s\n' "$out_line" >> "$LOG_FILE"
+				else
+					printf '%s\n' "$out_line" >&2
+				fi
+			else
+				printf '%s\n' "$out_line" >> "$TSV_FILE"
+			fi
+		done < "$run_stdout"
+	fi
 done
 
 render_truth_table() {
@@ -493,9 +563,40 @@ render_markdown() {
 	render_tier2_joint_table  "$tsv" "orbital_kepler_ood" "## 20. Tier 2D-OOD: 3D Keplerian Orbital Energy + Laplace-Runge-Lenz Eccentricity Vector OOD Orbital Plane (Train i in [0,25 deg] -> Test i in [65,180 deg], N_train=192, N_test=256, 5 Seeds)" "Energy RMSE" "LRL Ang (deg)"
 }
 
+if [[ -n "$LOG_FILE" && ! -s "$LOG_FILE" ]]; then
+	rm -f "$LOG_FILE"
+	LOG_FILE=""
+fi
+
 if [[ "$JSON_MODE" -eq 1 ]]; then
+	python3 - "$JSON_STAGE_FILE" "$TSV_FILE" <<'PY'
+import json
+import sys
+
+stage_path, out_path = sys.argv[1:3]
+records = []
+with open(stage_path, "r", encoding="utf-8") as sf:
+    for line in sf:
+        line = line.strip()
+        if line:
+            records.append(json.loads(line))
+
+with open(out_path, "w", encoding="utf-8") as of:
+    json.dump(records, of, indent=2)
+    of.write("\n")
+
+with open(out_path, "r", encoding="utf-8") as of:
+    reloaded = json.load(of)
+if not isinstance(reloaded, list) or len(reloaded) != len(records):
+    raise RuntimeError("strict json.load validation failed for %s" % out_path)
+PY
 	if [[ "$NO_ARTIFACTS" -eq 0 ]]; then
 		echo "[benchqnnvsdff] Saved raw JSON: $TSV_FILE" >&2
+		if [[ -n "$LOG_FILE" ]]; then
+			echo "[benchqnnvsdff] Saved log     : $LOG_FILE" >&2
+		fi
+	else
+		cat "$TSV_FILE"
 	fi
 else
 	render_markdown "$TSV_FILE" | tee "$REPORT_FILE"
@@ -503,5 +604,8 @@ else
 	if [[ "$NO_ARTIFACTS" -eq 0 ]]; then
 		echo "[benchqnnvsdff] Saved raw TSV: $TSV_FILE" >&2
 		echo "[benchqnnvsdff] Saved report : $REPORT_FILE" >&2
+		if [[ -n "$LOG_FILE" ]]; then
+			echo "[benchqnnvsdff] Saved log    : $LOG_FILE" >&2
+		fi
 	fi
 fi
