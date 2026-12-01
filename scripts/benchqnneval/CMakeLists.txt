@@ -28,6 +28,7 @@ add_executable(bench_qnn_eval
 	bench_qnn_eval.cpp
 	tasks_augment.cpp
 	tasks_external.cpp
+	tasks_financial.cpp
 	tasks_synthetic.cpp
 )
 target_link_libraries(bench_qnn_eval PRIVATE glades shmea)

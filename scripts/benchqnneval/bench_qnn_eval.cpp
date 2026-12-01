@@ -122,6 +122,25 @@ bool apply_override(Arm& arm, const std::string& text)
 			arm.attention = static_cast<unsigned int>(std::atoi(value.c_str()));
 		else if (key == "augment")
 			arm.augment = static_cast<unsigned int>(std::atoi(value.c_str()));
+		else if (key == "perm")
+			arm.channelPerm = static_cast<unsigned int>(std::atoi(value.c_str()));
+		else if (key == "cuda")
+			arm.cuda = (std::atoi(value.c_str()) != 0);
+		else if (key == "opt")
+		{
+			if (value == "adamw")
+			{
+				arm.optimizer = glades::OptimizerConfig::ADAMW;
+				arm.momentum = 0.0f;
+			}
+			else if (value == "sgdm")
+			{
+				arm.optimizer = glades::OptimizerConfig::SGD_MOMENTUM;
+				arm.momentum = 0.9f;
+			}
+			else
+				return false;
+		}
 		else if (key == "hidden")
 		{
 			arm.hidden.clear();
@@ -179,10 +198,13 @@ int run_pair(const TaskSpec& spec, const Arm& arm, unsigned int seeds,
 		// `task` keeps the raw rows for the symmetry probe; the network trains
 		// and is scored on `data`, which carries the arm's input preprocessing.
 		InputScaler scaler;
+		task.channelPerm = arm.channelPerm;
 		TaskData data = task;
+		if (arm.channelPerm > 0u)
+			apply_channel_permutation(data, arm.channelPerm);
 		if (arm.standardize)
 		{
-			scaler = fit_scaler(task, arm.isQnn() && task.speciesCount > 0u);
+			scaler = fit_scaler(data, arm.isQnn() && data.speciesCount > 0u);
 			apply_scaler(data, scaler);
 		}
 
@@ -297,6 +319,8 @@ int main(int argc, char** argv)
 	unsigned int seeds = 10u;
 	double epochScale = 1.0;
 	std::string overrideText;
+	std::string finSplit = "test";
+	unsigned int finFolds = 5u;
 	bool doList = false;
 
 	for (int i = 1; i < argc; ++i)
@@ -315,6 +339,10 @@ int main(int argc, char** argv)
 			epochScale = std::atof(argv[++i]);
 		else if (std::strcmp(argv[i], "--override") == 0 && i + 1 < argc)
 			overrideText = argv[++i];
+		else if (std::strcmp(argv[i], "--fin-split") == 0 && i + 1 < argc)
+			finSplit = argv[++i];
+		else if (std::strcmp(argv[i], "--fin-folds") == 0 && i + 1 < argc)
+			finFolds = static_cast<unsigned int>(std::atoi(argv[++i]));
 		else
 		{
 			std::fprintf(stderr, "Unknown argument: %s\n", argv[i]);
@@ -322,6 +350,7 @@ int main(int argc, char** argv)
 		}
 	}
 
+	set_financial_eval_options(finSplit, finFolds);
 	std::vector<TaskSpec> tasks;
 	register_all_tasks(tasks);
 

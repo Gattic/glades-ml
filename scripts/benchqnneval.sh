@@ -19,6 +19,9 @@ SEEDS=10
 EPOCH_SCALE=1
 OUT_DIR=""
 DATA_DIR="$ROOT_DIR/artifacts/qnn-datasets/prepared"
+FIN_SPLIT="test"
+FIN_FOLDS=5
+OVERRIDE_STR=""
 SKIP_BUILD=0
 DO_LIST=0
 BUILD_JOBS=3
@@ -30,7 +33,7 @@ usage() {
 Usage: $(basename "$0") [options]
 
   --tasks LIST       Comma-separated task names or groups
-                     (augment, tier3, tier4, scaling, all; default: augment)
+                     (augment, tier3, tier4, scaling, financial, financial_scale, all; default: augment)
   --arms LIST        Comma-separated arm ids (default: every arm of each task)
   --seeds N          Seeds per (task, arm) pair (default: 10)
   --jobs N           Parallel worker processes (default: half the cores, so
@@ -38,6 +41,9 @@ Usage: $(basename "$0") [options]
   --epoch-scale F    Multiply every arm's epoch budget (smoke tests: 0.05)
   --data-dir PATH    Prepared external datasets
                      (default: artifacts/qnn-datasets/prepared)
+  --fin-split MODE   Financial evaluation split: val or test (default: test)
+  --fin-folds N      Number of financial walk-forward folds (default: 5)
+  --override KV      Override arm hyperparameters (e.g. lr=0.003,batch=256)
   --out-dir PATH     Output directory (default: artifacts/bench_qnn_eval_<timestamp>)
   --skip-build       Do not rebuild glades or the worker
   --list             List (group, task, arm, label) and exit
@@ -53,6 +59,9 @@ while [[ $# -gt 0 ]]; do
 		--jobs) JOBS="$2"; shift 2 ;;
 		--epoch-scale) EPOCH_SCALE="$2"; shift 2 ;;
 		--data-dir) DATA_DIR="$2"; shift 2 ;;
+		--fin-split) FIN_SPLIT="$2"; shift 2 ;;
+		--fin-folds) FIN_FOLDS="$2"; shift 2 ;;
+		--override) OVERRIDE_STR="$2"; shift 2 ;;
 		--out-dir) OUT_DIR="$2"; shift 2 ;;
 		--skip-build) SKIP_BUILD=1; shift ;;
 		--list) DO_LIST=1; shift ;;
@@ -131,13 +140,17 @@ mkdir -p "$RUN_DIR"
 
 echo "[benchqnneval] $TOTAL (task, arm) pairs, $SEEDS seeds, $JOBS parallel workers -> $OUT_DIR" >&2
 
-export WORKER RUN_DIR SEEDS EPOCH_SCALE DATA_DIR ROOT_DIR
+export WORKER RUN_DIR SEEDS EPOCH_SCALE DATA_DIR ROOT_DIR FIN_SPLIT FIN_FOLDS OVERRIDE_STR
 run_pair() {
 	local task="$1" arm="$2"
 	local base="$RUN_DIR/${task}__${arm}"
+	local extra_args=(--fin-split "$FIN_SPLIT" --fin-folds "$FIN_FOLDS")
+	if [[ -n "$OVERRIDE_STR" ]]; then
+		extra_args+=(--override "$OVERRIDE_STR")
+	fi
 	# The worker resolves dataset paths relative to the repository root.
 	if (cd "$ROOT_DIR" && "$WORKER" --task "$task" --arm "$arm" --seeds "$SEEDS" \
-			--epoch-scale "$EPOCH_SCALE" --data-dir "$DATA_DIR") > "$base.out" 2> "$base.err"; then
+			--epoch-scale "$EPOCH_SCALE" --data-dir "$DATA_DIR" "${extra_args[@]}") > "$base.out" 2> "$base.err"; then
 		grep '^{' "$base.out" > "$base.json"
 		echo "[benchqnneval] done  $task / $arm" >&2
 	else

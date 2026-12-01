@@ -91,10 +91,13 @@ struct TaskData
 	int signOutput;
 	// Task-specific constants for the task's own metric hook.
 	std::vector<double> aux;
+	// Channel permutation id applied to 4-float quaternion blocks (0 = identity).
+	unsigned int channelPerm;
 
 	TaskData()
 	    : realIn(0u), realOut(0u), symmetry(SYM_NONE), classification(false),
-	      tokenCount(0u), speciesCount(0u), scalarUnit(1.0), vecUnit(1.0), signOutput(-1)
+	      tokenCount(0u), speciesCount(0u), scalarUnit(1.0), vecUnit(1.0), signOutput(-1),
+	      channelPerm(0u)
 	{
 	}
 

@@ -31,12 +31,16 @@ struct TaskSpec
 void register_augment_tasks(std::vector<TaskSpec>& out);
 void register_external_tasks(std::vector<TaskSpec>& out);
 void register_synthetic_tasks(std::vector<TaskSpec>& out);
+void register_financial_tasks(std::vector<TaskSpec>& out);
+void set_financial_eval_options(const std::string& splitMode, unsigned int numFolds);
+void apply_channel_permutation(TaskData& data, unsigned int perm);
 
 inline void register_all_tasks(std::vector<TaskSpec>& out)
 {
 	register_augment_tasks(out);
 	register_external_tasks(out);
 	register_synthetic_tasks(out);
+	register_financial_tasks(out);
 }
 
 } // namespace qeval
