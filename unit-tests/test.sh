@@ -7,7 +7,8 @@
 # suite, `nnall`, and `qnn`, and are also available as their own selectors:
 #   docs-tier2    unit-tests/checkdocstier2.sh    Tier 2 tables in docs/qnn-vs-dff.md
 #   docs-qnneval  unit-tests/checkdocsqnneval.sh  tables in docs/qnn-eval-program.md
-#   docs          both
+#   docs-qnnfin   unit-tests/checkdocsqnnfin.sh   tables in docs/qnn-financial-benchmarks.md
+#   docs          all three
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -21,9 +22,15 @@ run_docs_qnneval_check() {
 	bash ./checkdocsqnneval.sh
 }
 
+run_docs_qnnfin_check() {
+	echo "[test.sh] Verifying QNN financial-benchmark docs tables against benchmark JSON..."
+	bash ./checkdocsqnnfin.sh
+}
+
 run_docs_checks() {
 	run_docs_tier2_check
 	run_docs_qnneval_check
+	run_docs_qnnfin_check
 }
 
 if [[ "${1:-}" == "package-consumer" ]]; then
@@ -43,6 +50,10 @@ case "$1" in
 		;;
 	docs-qnneval)
 		run_docs_qnneval_check
+		exit 0
+		;;
+	docs-qnnfin)
+		run_docs_qnnfin_check
 		exit 0
 		;;
 	docs|qnn-docs)
