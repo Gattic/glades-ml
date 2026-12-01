@@ -47,12 +47,13 @@ struct Arm
 	// Per-feature z-scoring of the inputs (non-equivariant baselines only).
 	bool standardize;
 	bool cuda;
+	unsigned int channelPerm;
 
 	Arm()
 	    : netType(glades::NNetwork::TYPE_QNN), layerMode(QC::LAYER_STANDARD), actMode(QC::ACT_SPLIT),
 	      normMode(QC::NORM_NONE), residual(false), lowRank(0u), tokenMode(false), attention(0u),
 	      optimizer(glades::OptimizerConfig::ADAMW), lr(0.01f), momentum(0.0f), wd2(1e-5f),
-	      epochs(200u), batch(16), augment(1u), standardize(false), cuda(false)
+	      epochs(200u), batch(16), augment(1u), standardize(false), cuda(false), channelPerm(0u)
 	{
 	}
 
@@ -67,11 +68,19 @@ struct Arm
 	Arm& withAugment(unsigned int copies) { augment = copies; return *this; }
 	Arm& withStandardizedInputs() { standardize = true; return *this; }
 	Arm& withCuda() { cuda = true; return *this; }
+	Arm& withChannelPerm(unsigned int p) { channelPerm = p; return *this; }
 	Arm& withSgdm(float lrValue)
 	{
 		optimizer = glades::OptimizerConfig::SGD_MOMENTUM;
 		lr = lrValue;
 		momentum = 0.9f;
+		return *this;
+	}
+	Arm& withAdamW(float lrValue)
+	{
+		optimizer = glades::OptimizerConfig::ADAMW;
+		lr = lrValue;
+		momentum = 0.0f;
 		return *this;
 	}
 

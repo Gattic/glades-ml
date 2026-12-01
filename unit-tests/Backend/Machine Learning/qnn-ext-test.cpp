@@ -1085,5 +1085,139 @@ void QNNExtUnitTest()
 	}
 #endif
 
+	// -----------------------------------------------------------------
+	// 8. TYPE_DFF decoupled AdamW optimizer parity and invariants
+	// -----------------------------------------------------------------
+	{
+		// 8a. Convergence, determinism, and gradient-clipping sanity on nonlinear regression.
+		glades::NumberInput di;
+		const unsigned int nRows = 64u;
+		const unsigned int inDim = 4u;
+		const unsigned int outDim = 2u;
+		di.trainMatrix = shmea::GMatrix(nRows, shmea::GVector<float>(inDim, 0.0f));
+		di.trainExpectedMatrix = shmea::GMatrix(nRows, shmea::GVector<float>(outDim, 0.0f));
+		glades::rng::Engine eng;
+		glades::rng::seed_engine(eng, 20261201ULL);
+		for (unsigned int r = 0u; r < nRows; ++r)
+		{
+			const float x0 = glades::rng::uniform_float(eng, -1.0f, 1.0f);
+			const float x1 = glades::rng::uniform_float(eng, -1.0f, 1.0f);
+			const float x2 = glades::rng::uniform_float(eng, -1.0f, 1.0f);
+			const float x3 = glades::rng::uniform_float(eng, -1.0f, 1.0f);
+			di.trainMatrix[r][0] = x0;
+			di.trainMatrix[r][1] = x1;
+			di.trainMatrix[r][2] = x2;
+			di.trainMatrix[r][3] = x3;
+			di.trainExpectedMatrix[r][0] = 0.6f * x0 * x1 - 0.35f * x2 + 0.15f * x3;
+			di.trainExpectedMatrix[r][1] = -0.4f * x0 + 0.5f * x2 * x3;
+		}
+		di.testMatrix = di.trainMatrix;
+		di.testExpectedMatrix = di.trainExpectedMatrix;
+		di.loaded = true;
+
+		glades::NNetwork* nets[2] = { NULL, NULL };
+		double finalMse[2] = { 0.0, 0.0 };
+		for (unsigned int k = 0u; k < 2u; ++k)
+		{
+			shmea::GPointer<glades::InputLayerInfo> in(new glades::InputLayerInfo(
+			    16, 0.01f, 0.0f, 0.0f, 1e-3f, 0.0f, glades::GMath::TANH, 1.0f));
+			std::vector< shmea::GPointer<glades::HiddenLayerInfo> > hidden;
+			hidden.push_back(shmea::GPointer<glades::HiddenLayerInfo>(new glades::HiddenLayerInfo(
+			    16, 0.01f, 0.0f, 0.0f, 1e-3f, 0.0f, glades::GMath::LINEAR, 1.0f)));
+			shmea::GPointer<glades::OutputLayerInfo> out(new glades::OutputLayerInfo(
+			    static_cast<int>(outDim), glades::OutputLayerInfo::REGRESSION));
+			glades::NNInfo* info = new glades::NNInfo(shmea::GString("dff_adamw_ut"), in, hidden, out);
+			nets[k] = new glades::NNetwork(info, glades::NNetwork::TYPE_DFF);
+			delete info;
+			nets[k]->setSeed(4242ULL);
+			glades::TrainingConfig cfg = nets[k]->getTrainingConfig();
+			cfg.optimizer.type = glades::OptimizerConfig::ADAMW;
+			cfg.globalGradClipNorm = 1.0f;
+			ASSERT("DFF AdamW setTrainingConfig succeeds", nets[k]->setTrainingConfig(cfg).ok());
+			glades::Terminator term;
+			term.setEpoch(60);
+			ASSERT("DFF AdamW setTerminator succeeds", nets[k]->setTerminator(term).ok());
+			ASSERT("DFF AdamW training succeeds", nets[k]->train(&di).ok());
+			ASSERT("DFF AdamW optimizerStep advances", nets[k]->tensorDff.optimizerStep == 60ULL * 4ULL);
+
+			double sse = 0.0;
+			for (unsigned int r = 0u; r < nRows; ++r)
+			{
+				std::vector<float> xv(inDim);
+				for (unsigned int c = 0u; c < inDim; ++c)
+					xv[c] = di.trainMatrix[r][c];
+				const std::vector<float> pv = predict(*nets[k], xv, outDim);
+				for (unsigned int j = 0u; j < outDim; ++j)
+				{
+					const double d = static_cast<double>(pv[j]) - static_cast<double>(di.trainExpectedMatrix[r][j]);
+					sse += d * d;
+				}
+			}
+			finalMse[k] = sse / static_cast<double>(nRows * outDim);
+		}
+		printf("  [dff-adamw] nonlinear regression MSE = %.6f (step=%llu)\n",
+		       finalMse[0], static_cast<unsigned long long>(nets[0]->tensorDff.optimizerStep));
+		ASSERT("DFF AdamW converges to low MSE", finalMse[0] < 0.01);
+		ASSERT("DFF AdamW is bit-deterministic across runs", finalMse[0] == finalMse[1]);
+		for (size_t t = 0u; t < nets[0]->tensorDff.T.size(); ++t)
+		{
+			ASSERT("DFF AdamW W bit-identical", nets[0]->tensorDff.T[t].W == nets[1]->tensorDff.T[t].W);
+			ASSERT("DFF AdamW bias bit-identical", nets[0]->tensorDff.T[t].bias == nets[1]->tensorDff.T[t].bias);
+			ASSERT("DFF AdamW v2W allocated", nets[0]->tensorDff.T[t].v2W.size() == nets[0]->tensorDff.T[t].W.size());
+			ASSERT("DFF AdamW v2Bias allocated", nets[0]->tensorDff.T[t].v2Bias.size() == nets[0]->tensorDff.T[t].bias.size());
+		}
+		delete nets[0];
+		delete nets[1];
+
+		// 8b. Exact decoupled weight decay check on zero-gradient step (weights decay by 1 - lr*wd2, biases unchanged).
+		shmea::GPointer<glades::InputLayerInfo> in2(new glades::InputLayerInfo(
+		    1, 0.1f, 0.0f, 0.0f, 0.5f, 0.0f, glades::GMath::LINEAR, 1.0f));
+		std::vector< shmea::GPointer<glades::HiddenLayerInfo> > hid2;
+		hid2.push_back(shmea::GPointer<glades::HiddenLayerInfo>(new glades::HiddenLayerInfo(
+		    2, 0.1f, 0.0f, 0.0f, 0.5f, 0.0f, glades::GMath::LINEAR, 1.0f)));
+		shmea::GPointer<glades::OutputLayerInfo> out2(new glades::OutputLayerInfo(
+		    1, glades::OutputLayerInfo::REGRESSION));
+		glades::NNInfo* info2 = new glades::NNInfo(shmea::GString("dff_adamw_wd"), in2, hid2, out2);
+		glades::NNetwork* wdNet = new glades::NNetwork(info2, glades::NNetwork::TYPE_DFF);
+		delete info2;
+		wdNet->setSeed(17ULL);
+		glades::TrainingConfig cfg2 = wdNet->getTrainingConfig();
+		cfg2.optimizer.type = glades::OptimizerConfig::ADAMW;
+		ASSERT("DFF AdamW wd setTrainingConfig succeeds", wdNet->setTrainingConfig(cfg2).ok());
+		glades::NumberInput di2;
+		di2.trainMatrix = shmea::GMatrix(1, shmea::GVector<float>(2, 0.0f));
+		di2.trainExpectedMatrix = shmea::GMatrix(1, shmea::GVector<float>(1, 0.0f));
+		di2.testMatrix = di2.trainMatrix;
+		di2.testExpectedMatrix = di2.trainExpectedMatrix;
+		di2.loaded = true;
+		// First run 0-gradient step with x=0, y=0 (initial bias=0 => pred=0 => grad=0) after setting known weights/bias.
+		glades::Terminator term2;
+		term2.setEpoch(1);
+		ASSERT("DFF AdamW wd init train succeeds", wdNet->setTerminator(term2).ok());
+		ASSERT("DFF AdamW wd init step", wdNet->train(&di2).ok());
+		// Now set explicit weights and matching target so grad == 0 exactly on next step.
+		wdNet->tensorDff.T[0].W.assign(wdNet->tensorDff.T[0].W.size(), 2.0f);
+		wdNet->tensorDff.T[0].bias.assign(wdNet->tensorDff.T[0].bias.size(), 0.25f);
+		wdNet->tensorDff.T[0].vW.assign(wdNet->tensorDff.T[0].W.size(), 0.0f);
+		wdNet->tensorDff.T[0].v2W.assign(wdNet->tensorDff.T[0].W.size(), 0.0f);
+		wdNet->tensorDff.T[0].vBias.assign(wdNet->tensorDff.T[0].bias.size(), 0.0f);
+		wdNet->tensorDff.T[0].v2Bias.assign(wdNet->tensorDff.T[0].bias.size(), 0.0f);
+		wdNet->tensorDff.T[1].W.assign(wdNet->tensorDff.T[1].W.size(), 1.5f);
+		wdNet->tensorDff.T[1].bias.assign(wdNet->tensorDff.T[1].bias.size(), 0.5f);
+		wdNet->tensorDff.T[1].vW.assign(wdNet->tensorDff.T[1].W.size(), 0.0f);
+		wdNet->tensorDff.T[1].v2W.assign(wdNet->tensorDff.T[1].W.size(), 0.0f);
+		wdNet->tensorDff.T[1].vBias.assign(wdNet->tensorDff.T[1].bias.size(), 0.0f);
+		wdNet->tensorDff.T[1].v2Bias.assign(wdNet->tensorDff.T[1].bias.size(), 0.0f);
+		// With x=[0,0]: h=[0.25, 0.25], y_hat = 1.5*0.25 + 1.5*0.25 + 0.5 = 1.25 -> set y=1.25 so delta=0.
+		di2.trainExpectedMatrix[0][0] = 1.25f;
+		ASSERT("DFF AdamW zero-grad decoupled decay step succeeds", wdNet->train(&di2).ok());
+		// Expected: W0 *= (1 - 0.1*0.5) = 0.95 => 1.90; W1 => 1.425; biases unchanged (0.25, 0.5).
+		ASSERT("DFF AdamW decoupled decay shrinks W0 exactly", std::fabs(wdNet->tensorDff.T[0].W[0] - 1.90f) < 1e-6f);
+		ASSERT("DFF AdamW decoupled decay shrinks W1 exactly", std::fabs(wdNet->tensorDff.T[1].W[0] - 1.425f) < 1e-6f);
+		ASSERT("DFF AdamW does not decay bias0", std::fabs(wdNet->tensorDff.T[0].bias[0] - 0.25f) < 1e-6f);
+		ASSERT("DFF AdamW does not decay bias1", std::fabs(wdNet->tensorDff.T[1].bias[0] - 0.50f) < 1e-6f);
+		delete wdNet;
+	}
+
 	printf("[PASS] Extended QNN engine tests complete.\n");
 }

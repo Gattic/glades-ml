@@ -2315,8 +2315,11 @@ bool glades::NNetwork::ensureTensorParametersInitialized()
 			tr.out = out;
 			tr.W.assign(static_cast<size_t>(out) * static_cast<size_t>(in), 0.0f);
 			tr.vW.assign(tr.W.size(), 0.0f);
+			tr.v2W.clear();
 			tr.gW.assign(tr.W.size(), 0.0f);
 			tr.bias.assign(out, 0.0f);
+			tr.vBias.clear();
+			tr.v2Bias.clear();
 			tr.gBias.assign(out, 0.0f);
 
 			InitGlorot::run(rngEngine, tr.W, in, out);
@@ -2444,6 +2447,7 @@ bool glades::NNetwork::ensureTensorParametersInitialized()
 		}
 
 		tensorDff.batchCount = 0u;
+		tensorDff.optimizerStep = 0ULL;
 		tensorDff.initialized = true;
 		return true;
 	}
@@ -4247,6 +4251,9 @@ glades::NNetworkStatus glades::NNetwork::loadTensorWeightsFromFile(const std::st
 
 			// Reset optimizer/grads.
 			tr.vW.assign(tr.W.size(), 0.0f);
+			tr.v2W.clear();
+			tr.vBias.clear();
+			tr.v2Bias.clear();
 			tr.gW.assign(tr.W.size(), 0.0f);
 			tr.gBias.assign(tr.bias.size(), 0.0f);
 		}
@@ -4261,6 +4268,7 @@ glades::NNetworkStatus glades::NNetwork::loadTensorWeightsFromFile(const std::st
 			else tensorDff.delta[li].assign(tensorDff.sizes[li], 0.0f);
 		}
 		tensorDff.batchCount = 0u;
+		tensorDff.optimizerStep = 0ULL;
 		tensorDff.initialized = true;
 		return NNetworkStatus(NNetworkStatus::OK, std::string());
 	}

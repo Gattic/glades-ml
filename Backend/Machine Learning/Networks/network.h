@@ -813,10 +813,13 @@ private:
 			unsigned int in;
 			unsigned int out;
 			std::vector<float> W;
-			std::vector<float> vW; // momentum/velocity
+			std::vector<float> vW;     // momentum/velocity or AdamW first moment m
+			std::vector<float> v2W;    // AdamW second moment v (allocated lazily)
 			// Per-neuron bias (stored in the Node graph as the final edge weight).
 			// bias[j] corresponds to output unit j for this transition.
 			std::vector<float> bias;
+			std::vector<float> vBias;  // AdamW bias first moment m (allocated lazily)
+			std::vector<float> v2Bias; // AdamW bias second moment v (allocated lazily)
 
 			// Accumulated gradients for current minibatch
 			std::vector<float> gW;
@@ -831,15 +834,16 @@ private:
 		std::vector< std::vector<float> > a;      // a[layerIndex][i]
 		std::vector< std::vector<float> > delta;  // delta for non-input layers; delta[li] aligns with a[li]
 
-		// Minibatch accumulation count.
+		// Minibatch accumulation count and AdamW step counter.
 		unsigned int batchCount;
+		unsigned long long optimizerStep;
 
 		// ATLAS optimizer state (one per Transition; used when optimizer.type==ATLAS).
 		std::vector<atlas::WeightState> atlasState;
 		HelmState helm;
 		AsterState aster;
 
-		TensorDFFState() : initialized(false), batchCount(0) {}
+		TensorDFFState() : initialized(false), batchCount(0), optimizerStep(0ULL) {}
 
 		void reset()
 		{
@@ -849,6 +853,7 @@ private:
 			a.clear();
 			delta.clear();
 			batchCount = 0;
+			optimizerStep = 0ULL;
 			helm.reset();
 			aster.reset();
 		}
