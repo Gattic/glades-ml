@@ -39,6 +39,9 @@ void NNCVUnitTestValidation()
 	// Build a tiny in-memory classification dataset:
 	// - 2 numeric features
 	// - 1 string label output column (binary)
+	// Interleave classes so every non-empty walk-forward training prefix
+	// contains both classes (CV fits output OHE on train-only to avoid
+	// test-fold label leakage).
 	shmea::GVector<shmea::GString> headers;
 	headers.push_back("x1");
 	headers.push_back("x2");
@@ -48,9 +51,10 @@ void NNCVUnitTestValidation()
 
 	for (int i = 0; i < 10; ++i)
 	{
-		const float x1 = (i < 5) ? -1.0f : 1.0f;
+		const bool isClassA = ((i % 2) == 0);
+		const float x1 = isClassA ? -1.0f : 1.0f;
 		const float x2 = static_cast<float>(i);
-		const char* lab = (i < 5) ? "A" : "B";
+		const char* lab = isClassA ? "A" : "B";
 		shmea::GList row;
 		row.addFloat(x1);
 		row.addFloat(x2);
@@ -140,8 +144,39 @@ void NNCVUnitTestValidation()
 		G_assert(__FILE__, __LINE__, "==============NNCV::B FoldsUsed Failed==============", r.foldsUsed == 4u);
 	}
 
+	printf("-----------------------------------\n");
+	printf("CV Test C (walk-forward rejects single-class train fold without label leakage)\n");
+	printf("-----------------------------------\n");
+	{
+		shmea::GTable blockedTbl(',', headers);
+		blockedTbl.toggleOutput(2u);
+		for (int i = 0; i < 10; ++i)
+		{
+			const float x1 = (i < 5) ? -1.0f : 1.0f;
+			const float x2 = static_cast<float>(i);
+			const char* lab = (i < 5) ? "A" : "B";
+			shmea::GList row;
+			row.addFloat(x1);
+			row.addFloat(x2);
+			row.addString(lab);
+			blockedTbl.addRow(row);
+		}
+
+		glades::CrossValidationConfig cfg;
+		cfg.kFolds = 5u;
+		cfg.timeSeries = true;
+		cfg.shuffle = false;
+		cfg.stratify = false;
+		cfg.seed = 7u;
+		cfg.standardizeFlag = glades::GMath::NONE;
+
+		glades::CrossValidationResults r;
+		const glades::NNetworkStatus st = glades::crossValidateTableCSV(blockedTbl, models, cfg, &r);
+		G_assert(__FILE__, __LINE__, "==============NNCV::C ExpectedInvalidArgument Failed==============",
+		         !st.ok() && st.code == glades::NNetworkStatus::INVALID_ARGUMENT);
+	}
+
 	delete info;
 
 	printf("\n============================================================\n");
 }
-
