@@ -567,45 +567,72 @@ bool build_btc_scale_800k(TaskData& t, TaskModelHints& h, uint64_t seed, const s
 }
 
 // ---------------------------------------------------------------------------
-// Arm tables (initial defaults; calibrated on val in Phase 2 before Phase 3)
+// Arm tables — hyperparameters locked strictly on validation splits (Phase 2)
+// (--fin-split val --fin-folds 2 --seeds 6) prior to any Phase 3 test run.
 // ---------------------------------------------------------------------------
 
-void add_core_arms(std::vector<Arm>& out, unsigned int dffParamH1, unsigned int dffParamH2,
-                   unsigned int epochs, int batch, float adamLr, float sgdmLr, float wd,
-                   bool includePerms, bool includeAttn)
+struct FinRecipe
 {
-	// QNN dense arms (CUDA-accelerated dense standard / SO3 with batch >= 64)
-	const Arm qSplit = qnn("", "", QC::LAYER_STANDARD, QC::ACT_SPLIT, 16u, 16u)
-	                       .withAdamW(adamLr).withWd(wd).withEpochs(epochs).withBatch(batch).withCuda();
-	const Arm qPolar = qnn("", "", QC::LAYER_STANDARD, QC::ACT_POLAR_TANH, 16u, 16u)
-	                       .withAdamW(adamLr).withWd(wd).withEpochs(epochs).withBatch(batch).withCuda();
-	const Arm qSo3 = qnn("", "", QC::LAYER_SO3_EQUIVARIANT, QC::ACT_POLAR_TANH, 16u, 16u)
-	                     .withAdamW(adamLr).withWd(wd).withEpochs(epochs).withBatch(batch).withCuda();
+	unsigned int epochs;
+	unsigned int attnEpochs;
+	int batch;
+	float qSplitAdamLr, qSplitAdamWd;
+	float qPolarAdamLr, qPolarAdamWd;
+	float qSgdmLr, qSgdmWd;
+	float qLowRankLr, qLowRankWd;
+	float qAttnLr, qAttnWd;
+	float dffParamAdamLr, dffParamAdamWd;
+	float dffParamSgdmLr, dffParamSgdmWd;
+	float dffWidthAdamLr, dffWidthAdamWd;
+	float dffWidthSgdmLr, dffWidthSgdmWd;
+};
 
-	out.push_back(named(qSplit, "qnn_std_split_adamw", "QNN-Std Split [16, 16] (AdamW, CUDA)"));
-	out.push_back(named(qPolar, "qnn_std_polar_adamw", "QNN-Std Polar [16, 16] (AdamW, CUDA)"));
-	out.push_back(named(Arm(qSplit).withSgdm(sgdmLr), "qnn_std_split_sgdm", "QNN-Std Split [16, 16] (SGD+M, CUDA)"));
-	out.push_back(named(Arm(qPolar).withSgdm(sgdmLr), "qnn_std_polar_sgdm", "QNN-Std Polar [16, 16] (SGD+M, CUDA)"));
-	out.push_back(named(qSo3, "qnn_so3_polar_adamw", "QNN-SO3-Equiv Polar [16, 16] (neg ctrl, AdamW)"));
+void add_core_arms(std::vector<Arm>& out, unsigned int dffParamH1, unsigned int dffParamH2,
+                   const FinRecipe& r, bool includePerms, bool includeAttn)
+{
+	// QNN dense arms (CUDA-accelerated dense standard / SO3)
+	const Arm qSplitAdam = qnn("", "", QC::LAYER_STANDARD, QC::ACT_SPLIT, 16u, 16u)
+	                           .withAdamW(r.qSplitAdamLr).withWd(r.qSplitAdamWd)
+	                           .withEpochs(r.epochs).withBatch(r.batch).withCuda();
+	const Arm qPolarAdam = qnn("", "", QC::LAYER_STANDARD, QC::ACT_POLAR_TANH, 16u, 16u)
+	                           .withAdamW(r.qPolarAdamLr).withWd(r.qPolarAdamWd)
+	                           .withEpochs(r.epochs).withBatch(r.batch).withCuda();
+	const Arm qSplitSgdm = qnn("", "", QC::LAYER_STANDARD, QC::ACT_SPLIT, 16u, 16u)
+	                           .withSgdm(r.qSgdmLr).withWd(r.qSgdmWd)
+	                           .withEpochs(r.epochs).withBatch(r.batch).withCuda();
+	const Arm qPolarSgdm = qnn("", "", QC::LAYER_STANDARD, QC::ACT_POLAR_TANH, 16u, 16u)
+	                           .withSgdm(r.qSgdmLr).withWd(r.qSgdmWd)
+	                           .withEpochs(r.epochs).withBatch(r.batch).withCuda();
+	const Arm qSo3Adam = qnn("", "", QC::LAYER_SO3_EQUIVARIANT, QC::ACT_POLAR_TANH, 16u, 16u)
+	                         .withAdamW(r.qPolarAdamLr).withWd(r.qPolarAdamWd)
+	                         .withEpochs(r.epochs).withBatch(r.batch).withCuda();
+
+	out.push_back(named(qSplitAdam, "qnn_std_split_adamw", "QNN-Std Split [16, 16] (AdamW, CUDA)"));
+	out.push_back(named(qPolarAdam, "qnn_std_polar_adamw", "QNN-Std Polar [16, 16] (AdamW, CUDA)"));
+	out.push_back(named(qSplitSgdm, "qnn_std_split_sgdm", "QNN-Std Split [16, 16] (SGD+M, CUDA)"));
+	out.push_back(named(qPolarSgdm, "qnn_std_polar_sgdm", "QNN-Std Polar [16, 16] (SGD+M, CUDA)"));
+	out.push_back(named(qSo3Adam, "qnn_so3_polar_adamw", "QNN-SO3-Equiv Polar [16, 16] (neg ctrl, AdamW)"));
 
 	// Low-rank Hamilton compression (CPU path; gpu_qnn.cu intentionally rejects low-rank)
 	out.push_back(named(qnn("", "", QC::LAYER_STANDARD, QC::ACT_SPLIT, 16u, 16u)
-	                        .withLowRank(4u).withAdamW(adamLr).withWd(wd).withEpochs(epochs).withBatch(batch),
+	                        .withLowRank(4u).withAdamW(r.qLowRankLr).withWd(r.qLowRankWd)
+	                        .withEpochs(r.epochs).withBatch(r.batch),
 	                    "qnn_lowrank4_adamw", "QNN-Std LowRank r=4 [16, 16] (AdamW)"));
 
 	if (includeAttn)
 	{
 		out.push_back(named(qnn("", "", QC::LAYER_STANDARD, QC::ACT_SPLIT, 8u, 8u)
 		                        .withTokens(1u).withResidual().withNorm(QC::NORM_LAYER)
-		                        .withAdamW(adamLr).withWd(wd).withEpochs(epochs).withBatch(batch),
+		                        .withAdamW(r.qAttnLr).withWd(r.qAttnWd)
+		                        .withEpochs(r.attnEpochs).withBatch(r.batch),
 		                    "qnn_token_attn_adamw", "QNN-Token-Attn [8, 8] 1 blk (AdamW)"));
 	}
 
 	if (includePerms)
 	{
-		out.push_back(named(Arm(qSplit).withChannelPerm(1u), "qnn_std_split_perm1",
+		out.push_back(named(Arm(qSplitAdam).withChannelPerm(1u), "qnn_std_split_perm1",
 		                    "QNN-Std Split [16, 16] perm(i,r,j,k) (AdamW)"));
-		out.push_back(named(Arm(qSplit).withChannelPerm(2u), "qnn_std_split_perm2",
+		out.push_back(named(Arm(qSplitAdam).withChannelPerm(2u), "qnn_std_split_perm2",
 		                    "QNN-Std Split [16, 16] perm(i,j,k,r) (AdamW)"));
 	}
 
@@ -615,55 +642,113 @@ void add_core_arms(std::vector<Arm>& out, unsigned int dffParamH1, unsigned int 
 	std::snprintf(pLabelS, sizeof(pLabelS), "DFF [%u, %u] [param=] (SGD+M)", dffParamH1, dffParamH2);
 
 	out.push_back(named(dff("", "", dffParamH1, dffParamH2)
-	                        .withAdamW(adamLr).withWd(wd).withEpochs(epochs).withBatch(batch),
+	                        .withAdamW(r.dffParamAdamLr).withWd(r.dffParamAdamWd)
+	                        .withEpochs(r.epochs).withBatch(r.batch),
 	                    "dff_param_adamw", pLabelA));
 	out.push_back(named(dff("", "", dffParamH1, dffParamH2)
-	                        .withSgdm(sgdmLr).withWd(wd).withEpochs(epochs).withBatch(batch),
+	                        .withSgdm(r.dffParamSgdmLr).withWd(r.dffParamSgdmWd)
+	                        .withEpochs(r.epochs).withBatch(r.batch),
 	                    "dff_param_sgdm", pLabelS));
 	out.push_back(named(dff("", "", 64u, 64u)
-	                        .withAdamW(adamLr).withWd(wd).withEpochs(epochs).withBatch(batch),
+	                        .withAdamW(r.dffWidthAdamLr).withWd(r.dffWidthAdamWd)
+	                        .withEpochs(r.epochs).withBatch(r.batch),
 	                    "dff_width_adamw", "DFF [64, 64] [width=] (AdamW)"));
 	out.push_back(named(dff("", "", 64u, 64u)
-	                        .withSgdm(sgdmLr).withWd(wd).withEpochs(epochs).withBatch(batch),
+	                        .withSgdm(r.dffWidthSgdmLr).withWd(r.dffWidthSgdmWd)
+	                        .withEpochs(r.epochs).withBatch(r.batch),
 	                    "dff_width_sgdm", "DFF [64, 64] [width=] (SGD+M)"));
+}
+
+FinRecipe vol_recipe(unsigned int epochs, int batch)
+{
+	// Calibrated on fin_spy_vol val split (2 folds x 3 seeds).
+	FinRecipe r = {
+	    epochs, 15u, batch,
+	    5e-4f, 1e-2f,  // qSplitAdam
+	    3e-3f, 1e-3f,  // qPolarAdam
+	    5e-3f, 1e-4f,  // qSgdm
+	    1e-3f, 1e-3f,  // qLowRank
+	    3e-3f, 1e-3f,  // qAttn
+	    5e-4f, 1e-2f,  // dffParamAdam
+	    1e-2f, 1e-4f,  // dffParamSgdm
+	    3e-3f, 1e-4f,  // dffWidthAdam
+	    1e-2f, 1e-4f   // dffWidthSgdm
+	};
+	return r;
+}
+
+FinRecipe ohlc4_recipe(unsigned int epochs, int batch)
+{
+	// Calibrated on fin_spy_ohlc4 val split (2 folds x 3 seeds).
+	FinRecipe r = {
+	    epochs, 15u, batch,
+	    1e-3f, 1e-2f,  // qSplitAdam
+	    1e-3f, 1e-2f,  // qPolarAdam
+	    5e-3f, 1e-3f,  // qSgdm
+	    1e-3f, 1e-2f,  // qLowRank
+	    1e-3f, 1e-2f,  // qAttn
+	    1e-3f, 1e-2f,  // dffParamAdam
+	    5e-3f, 1e-3f,  // dffParamSgdm
+	    1e-3f, 1e-2f,  // dffWidthAdam
+	    5e-3f, 1e-3f   // dffWidthSgdm
+	};
+	return r;
+}
+
+FinRecipe xasset_ret_recipe(unsigned int epochs, int batch)
+{
+	// Calibrated on fin_xasset4_ret val split (2 folds x 3 seeds).
+	FinRecipe r = {
+	    epochs, 15u, batch,
+	    3e-4f, 5e-2f,  // qSplitAdam
+	    3e-4f, 5e-2f,  // qPolarAdam
+	    1e-2f, 5e-2f,  // qSgdm
+	    3e-4f, 5e-2f,  // qLowRank
+	    3e-4f, 5e-2f,  // qAttn
+	    3e-3f, 5e-2f,  // dffParamAdam
+	    1e-2f, 5e-2f,  // dffParamSgdm
+	    3e-4f, 5e-2f,  // dffWidthAdam
+	    5e-3f, 5e-2f   // dffWidthSgdm
+	};
+	return r;
 }
 
 void arms_spy_vol(std::vector<Arm>& out)
 {
-	add_core_arms(out, 32u, 12u, 25u, 256, 3e-3f, 1e-2f, 1e-3f, true, true);
+	add_core_arms(out, 32u, 12u, vol_recipe(25u, 256), true, true);
 }
 
 void arms_btc_vol(std::vector<Arm>& out)
 {
-	add_core_arms(out, 32u, 12u, 20u, 256, 3e-3f, 1e-2f, 1e-3f, false, false);
+	add_core_arms(out, 32u, 12u, vol_recipe(20u, 256), false, false);
 }
 
 void arms_spy_ohlc4(std::vector<Arm>& out)
 {
-	add_core_arms(out, 34u, 16u, 25u, 256, 3e-3f, 1e-2f, 1e-3f, true, true);
+	add_core_arms(out, 34u, 16u, ohlc4_recipe(20u, 256), true, true);
 }
 
 void arms_btc_ohlc4(std::vector<Arm>& out)
 {
-	add_core_arms(out, 34u, 16u, 20u, 256, 3e-3f, 1e-2f, 1e-3f, false, false);
+	add_core_arms(out, 34u, 16u, ohlc4_recipe(20u, 256), false, false);
 }
 
 void arms_xasset4_ret(std::vector<Arm>& out)
 {
-	add_core_arms(out, 34u, 16u, 30u, 128, 1e-3f, 5e-3f, 1e-2f, true, true);
+	add_core_arms(out, 34u, 16u, xasset_ret_recipe(20u, 128), true, true);
 }
 
 void arms_xasset4_vol(std::vector<Arm>& out)
 {
-	add_core_arms(out, 34u, 16u, 30u, 128, 3e-3f, 1e-2f, 1e-3f, false, true);
+	add_core_arms(out, 34u, 16u, vol_recipe(25u, 128), false, true);
 }
 
 void arms_btc_scale(std::vector<Arm>& out)
 {
 	const unsigned int epochs = 6u;
 	const int batch = 256;
-	const float lr = 2e-3f;
-	const float wd = 1e-3f;
+	const float lr = 1e-3f;
+	const float wd = 1e-2f;
 
 	out.push_back(named(qnn("", "", QC::LAYER_STANDARD, QC::ACT_SPLIT, 16u, 16u)
 	                        .withAdamW(lr).withWd(wd).withEpochs(epochs).withBatch(batch),
