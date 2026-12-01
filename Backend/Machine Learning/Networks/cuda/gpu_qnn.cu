@@ -466,15 +466,16 @@ bool GpuQnnState::forward(const float* const* W, const float* const* bias, const
 	buf->batch = batch;
 	buf->activations.assign(activations, activations + numTransitions);
 
+	cudaStream_t stream = computeStream();
 	for (unsigned int t = 0u; t < numTransitions; ++t)
 	{
-		if (!buf->W[t].upload(W[t]) || !buf->bias[t].upload(bias[t]))
+		if (cudaMemcpyAsync(buf->W[t].data(), W[t], buf->W[t].bytes(), cudaMemcpyHostToDevice, stream) != cudaSuccess ||
+		    cudaMemcpyAsync(buf->bias[t].data(), bias[t], buf->bias[t].bytes(), cudaMemcpyHostToDevice, stream) != cudaSuccess)
 			return false;
 	}
-	if (!buf->a[0].upload(inputs, 4u * static_cast<size_t>(batch) * buf->qSizes[0]))
+	const size_t inBytes = 4u * static_cast<size_t>(batch) * buf->qSizes[0] * sizeof(float);
+	if (cudaMemcpyAsync(buf->a[0].data(), inputs, inBytes, cudaMemcpyHostToDevice, stream) != cudaSuccess)
 		return false;
-
-	cudaStream_t stream = computeStream();
 	for (unsigned int t = 0u; t < numTransitions; ++t)
 	{
 		const int qIn = static_cast<int>(buf->qSizes[t]);
@@ -503,7 +504,10 @@ bool GpuQnnState::forward(const float* const* W, const float* const* bias, const
 				return false;
 		}
 	}
-	return buf->z[numLayers - 1u].download(outZ, 4u * static_cast<size_t>(batch) * buf->qSizes[numLayers - 1u]);
+	const size_t outBytes = 4u * static_cast<size_t>(batch) * buf->qSizes[numLayers - 1u] * sizeof(float);
+	if (cudaMemcpyAsync(outZ, buf->z[numLayers - 1u].data(), outBytes, cudaMemcpyDeviceToHost, stream) != cudaSuccess)
+		return false;
+	return cudaStreamSynchronize(stream) == cudaSuccess;
 }
 
 bool GpuQnnState::backward(const float* outDelta, float gradClip, float* const* gW, float* const* gBias)
@@ -514,10 +518,10 @@ bool GpuQnnState::backward(const float* outDelta, float gradClip, float* const* 
 	const unsigned int numTransitions = numLayers - 1u;
 	const int batch = static_cast<int>(buf->batch);
 
-	if (!buf->delta[numLayers - 1u].upload(outDelta, 4u * static_cast<size_t>(buf->batch) * buf->qSizes[numLayers - 1u]))
-		return false;
-
 	cudaStream_t stream = computeStream();
+	const size_t outDeltaBytes = 4u * static_cast<size_t>(buf->batch) * buf->qSizes[numLayers - 1u] * sizeof(float);
+	if (cudaMemcpyAsync(buf->delta[numLayers - 1u].data(), outDelta, outDeltaBytes, cudaMemcpyHostToDevice, stream) != cudaSuccess)
+		return false;
 	for (int ti = static_cast<int>(numTransitions) - 1; ti >= 0; --ti)
 	{
 		const unsigned int t = static_cast<unsigned int>(ti);
@@ -566,10 +570,11 @@ bool GpuQnnState::backward(const float* outDelta, float gradClip, float* const* 
 			if (!launch_ok())
 				return false;
 		}
-		if (!buf->gW[t].download(gW[t]) || !buf->gBias[t].download(gBias[t]))
+		if (cudaMemcpyAsync(gW[t], buf->gW[t].data(), buf->gW[t].bytes(), cudaMemcpyDeviceToHost, stream) != cudaSuccess ||
+		    cudaMemcpyAsync(gBias[t], buf->gBias[t].data(), buf->gBias[t].bytes(), cudaMemcpyDeviceToHost, stream) != cudaSuccess)
 			return false;
 	}
-	return true;
+	return cudaStreamSynchronize(stream) == cudaSuccess;
 }
 
 } // namespace gpu

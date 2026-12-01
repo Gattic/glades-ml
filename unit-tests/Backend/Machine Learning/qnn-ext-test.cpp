@@ -1069,6 +1069,66 @@ void QNNExtUnitTest()
 			delete nets[1];
 		}
 
+		// Multi-epoch CUDA determinism regression test: stream-ordered H2D/D2H
+		// transfers on computeStream() must produce bit-identical weights across runs.
+		{
+			glades::NumberInput diDet;
+			const unsigned int nDetRows = 256u;
+			diDet.trainMatrix = shmea::GMatrix(nDetRows, shmea::GVector<float>(16u, 0.0f));
+			diDet.trainExpectedMatrix = shmea::GMatrix(nDetRows, shmea::GVector<float>(1u, 0.0f));
+			glades::rng::Engine detEng;
+			glades::rng::seed_engine(detEng, 20261202ULL);
+			for (unsigned int r = 0u; r < nDetRows; ++r)
+			{
+				float y = 0.0f;
+				for (unsigned int c = 0u; c < 16u; ++c)
+				{
+					const float v = glades::rng::uniform_float(detEng, -1.0f, 1.0f);
+					diDet.trainMatrix[r][c] = v;
+					y += (c & 1u) ? -0.1f * v : 0.15f * v;
+				}
+				diDet.trainExpectedMatrix[r][0] = y;
+			}
+			glades::NNetwork* runs[2] = { NULL, NULL };
+			for (unsigned int run = 0u; run < 2u; ++run)
+			{
+				glades::NNInfo* info = make_info(
+				    "qnn_cuda_det", 0.003f, widths(12u, 12u), glades::GMath::TANH, 1u, glades::GMath::LINEAR, 64,
+				    glades::OutputLayerInfo::REGRESSION);
+				runs[run] = new glades::NNetwork(info, glades::NNetwork::TYPE_QNN);
+				delete info;
+				runs[run]->setSeed(424242u);
+				glades::TrainingConfig cfg = runs[run]->getTrainingConfig();
+				cfg.optimizer.type = glades::OptimizerConfig::ADAMW;
+				cfg.qnn.inputPacking = QuaternionConfig::PACK_GROUPS_OF_4;
+				cfg.qnn.outputReadout = QuaternionConfig::READOUT_REAL_PART;
+				cfg.qnn.layerMode = QuaternionConfig::LAYER_STANDARD;
+				cfg.qnn.activationMode = QuaternionConfig::ACT_SPLIT;
+				cfg.qnn.device = QuaternionConfig::DEVICE_CUDA;
+				ASSERT("CUDA determinism setTrainingConfig succeeds", runs[run]->setTrainingConfig(cfg).ok());
+				glades::Terminator term;
+				term.setEpoch(6);
+				ASSERT("CUDA determinism setTerminator succeeds", runs[run]->setTerminator(term).ok());
+				ASSERT("CUDA determinism train succeeds", runs[run]->train(&diDet).ok());
+			}
+			std::vector<glades::NNetwork::TensorQNNState::ParamBlock> b0, b1;
+			runs[0]->tensorQnn.collectParams(b0);
+			runs[1]->tensorQnn.collectParams(b1);
+			double maxDetDiff = 0.0;
+			for (size_t b = 0u; b < b0.size(); ++b)
+			{
+				for (size_t i = 0u; i < b0[b].w->size(); ++i)
+				{
+					const double d = static_cast<double>(((*b0[b].w)[i] - (*b1[b].w)[i]).norm());
+					if (d > maxDetDiff) maxDetDiff = d;
+				}
+			}
+			printf("  [cuda] determinism 6-epoch batch=64 max |W_run1 - W_run2| = %.3e\n", maxDetDiff);
+			ASSERT("CUDA batch path is bit-identical across repeated runs", maxDetDiff == 0.0);
+			delete runs[0];
+			delete runs[1];
+		}
+
 		// Unsupported options are rejected instead of silently ignored.
 		NetCase bad = cases[0];
 		glades::NNetwork* net = build_net(bad, 77u, kProbeLr);
