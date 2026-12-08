@@ -98,139 +98,326 @@ int main(int argc, char* argv[])
 	else if (argc > 1)
 	{
 	    if (strcmp(argv[1], "nn") == 0)
+	    {
 		NNUnitTest();
-	    else if (strcmp(argv[1], "nn-recurrent") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "nn-recurrent") == 0)
+	    {
 		NNRecurrentUnitTest();
-	    else if (strcmp(argv[1], "nn-transformer") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "nn-transformer") == 0)
+	    {
 		NNTransformerUnitTest();
-	    else if (strcmp(argv[1], "transformer-verification") == 0 ||
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "transformer-verification") == 0 ||
 	             strcmp(argv[1], "transformer-verify") == 0 ||
 	             strcmp(argv[1], "tverify") == 0)
+	    {
 		TransformerVerificationUnitTest();
-	    else if (strcmp(argv[1], "transformer-serving") == 0 ||
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "transformer-serving") == 0 ||
 	             strcmp(argv[1], "transformer-serving-layer") == 0 ||
 	             strcmp(argv[1], "serving") == 0)
+	    {
 		TransformerServingLayerUnitTest();
-	    else if (strcmp(argv[1], "nn-bench") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "nn-bench") == 0)
+	    {
 		NNBenchmarks(argc, argv);
-	    else if (strcmp(argv[1], "transformer-gpu-bench") == 0 || strcmp(argv[1], "tgpu-bench") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "transformer-gpu-bench") == 0 || strcmp(argv[1], "tgpu-bench") == 0)
+	    {
 		TransformerGpuBenchmark(argc, argv);
-	    else if (strcmp(argv[1], "pca") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "pca") == 0)
+	    {
 		PCAUnitTest();
-	    else if (strcmp(argv[1], "kmeans") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "kmeans") == 0)
+	    {
 		KMeansUnitTest();
-	    else if (strcmp(argv[1], "bayes") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "bayes") == 0)
+	    {
 		BayesUnitTest();
-	    else if (strcmp(argv[1], "bayes-optimizer") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "bayes-optimizer") == 0)
+	    {
 		BayesOptimizerUnitTest();
-	    else if (strcmp(argv[1], "bayes-optimizer-nd") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "bayes-optimizer-nd") == 0)
+	    {
 		BayesOptimizerMultiDimTest();
-	    else if (strcmp(argv[1], "ohe") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "ohe") == 0)
+	    {
 		OHEUnitTest();
-	    else if (strcmp(argv[1], "mapped") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "mapped") == 0)
+	    {
 		MappedDatasetUnitTest();
-	    else if (strcmp(argv[1], "cv") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "cv") == 0)
+	    {
 		NNCVUnitTestValidation();
-	    else if (strcmp(argv[1], "save-load") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "save-load") == 0)
+	    {
 		NNSaveLoadUnitTest();
-	    else if (strcmp(argv[1], "nn-mixed-precision") == 0 || strcmp(argv[1], "nn-mp") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "nn-mixed-precision") == 0 || strcmp(argv[1], "nn-mp") == 0)
+	    {
 		NNMixedPrecisionUnitTest();
-	    else if (strcmp(argv[1], "prop-fuzz") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "prop-fuzz") == 0)
+	    {
 		PropFuzzUnitTest();
-	    else if (strcmp(argv[1], "parallel") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "parallel") == 0)
+	    {
 		ParallelUnitTest();
-	    else if (strcmp(argv[1], "ddp") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "ddp") == 0)
+	    {
 		DDPUnitTest();
-	    else if (strcmp(argv[1], "transformer-improvements") == 0 || strcmp(argv[1], "ti") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "transformer-improvements") == 0 || strcmp(argv[1], "ti") == 0)
+	    {
 		TransformerImprovementsUnitTest();
 #ifdef GLADES_HAVE_CUDA
-	    else if (strcmp(argv[1], "gpu-training") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "gpu-training") == 0)
+	    {
 		GpuTrainingUnitTest();
 #endif
-	    else if (strcmp(argv[1], "cnn") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "cnn") == 0)
+	    {
 		NNCNNUnitTest();
-	    else if (strcmp(argv[1], "cnn-mnist") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "cnn-mnist") == 0)
+	    {
 		NNCNNMNISTUnitTest();
-	    else if (strcmp(argv[1], "qnn") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "qnn") == 0)
+	    {
 	    {
 		QNNUnitTest();
 		QNNExtUnitTest();
 	    }
-	    else if (strcmp(argv[1], "qnn-ext") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "qnn-ext") == 0)
+	    {
 		QNNExtUnitTest();
-	    else if (strcmp(argv[1], "garch") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "garch") == 0)
+	    {
 		GARCHUnitTest();
-	    else if (strcmp(argv[1], "egarch") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "egarch") == 0)
+	    {
 		EGARCHUnitTest();
-	    else if (strcmp(argv[1], "gan") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "gan") == 0)
+	    {
 		GANUnitTest();
-	    else if (strcmp(argv[1], "search-space") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "search-space") == 0)
+	    {
 		SearchSpaceUnitTest();
-	    else if (strcmp(argv[1], "hp-tuner") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "hp-tuner") == 0)
+	    {
 		HyperparameterTunerUnitTest();
-	    else if (strcmp(argv[1], "bayes-lr") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "bayes-lr") == 0)
+	    {
 		BayesianLRScheduleTest();
-	    else if (strcmp(argv[1], "hp-tuner-full") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "hp-tuner-full") == 0)
+	    {
 		HyperparameterTunerFullLoopTest();
-	    else if (strcmp(argv[1], "atlas") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "atlas") == 0)
+	    {
 		ATLASUnitTest();
-	    else if (strcmp(argv[1], "atlas-controller") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "atlas-controller") == 0)
+	    {
 		ATLASControllerUnitTest();
-	    else if (strcmp(argv[1], "atlas-gpu-nan") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "atlas-gpu-nan") == 0)
+	    {
 		ATLASGpuNaNTest();
-	    else if (strcmp(argv[1], "atlas-helm-micro") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "atlas-helm-micro") == 0)
+	    {
 		ATLASHelmMicroBenchmark();
-	    else if (strcmp(argv[1], "atlas-echo-core") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "atlas-echo-core") == 0)
+	    {
 		ATLASECHOCoreUnitTest();
-	    else if (strcmp(argv[1], "atlas-echo-parity") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "atlas-echo-parity") == 0)
+	    {
 		ATLASECHOParityTest();
-	    else if (strcmp(argv[1], "atlas-echo-micro") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "atlas-echo-micro") == 0)
+	    {
 		ATLASECHOMicroBenchmark();
-	    else if (strcmp(argv[1], "atlas-bimap-micro") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "atlas-bimap-micro") == 0)
+	    {
 		ATLASBiMAPMicroBenchmark();
-	    else if (strcmp(argv[1], "atlas-bimap-parity") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "atlas-bimap-parity") == 0)
+	    {
 		ATLASBiMAPParityTest();
-	    else if (strcmp(argv[1], "atlas-matra-core") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "atlas-matra-core") == 0)
+	    {
 		ATLASMATRACoreUnitTest();
-	    else if (strcmp(argv[1], "atlas-matra-parity") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "atlas-matra-parity") == 0)
+	    {
 		ATLASMATRAParityTest();
-	    else if (strcmp(argv[1], "atlas-argos-core") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "atlas-argos-core") == 0)
+	    {
 		ATLASARGOSCoreUnitTest();
-	    else if (strcmp(argv[1], "atlas-argos-parity") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "atlas-argos-parity") == 0)
+	    {
 		ATLASARGOSParityTest();
-	    else if (strcmp(argv[1], "atlas-kron-micro") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "atlas-kron-micro") == 0)
+	    {
 		ATLASKronMicroBenchmark();
-	    else if (strcmp(argv[1], "atlas-muon-micro") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "atlas-muon-micro") == 0)
+	    {
 		ATLASMuonMicroBenchmark();
-	    else if (strcmp(argv[1], "atlas-pact-micro") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "atlas-pact-micro") == 0)
+	    {
 		ATLASPACTMicroBenchmark();
-	    else if (strcmp(argv[1], "atlas-racer-micro") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "atlas-racer-micro") == 0)
+	    {
 		ATLASRACERMicroBenchmark();
-	    else if (strcmp(argv[1], "atlas-groupadam-micro") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "atlas-groupadam-micro") == 0)
+	    {
 		ATLASGroupAdamMicroBenchmark();
-	    else if (strcmp(argv[1], "atlas-pact-core") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "atlas-pact-core") == 0)
+	    {
 		ATLASPACTCoreUnitTest();
-	    else if (strcmp(argv[1], "atlas-racer-core") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "atlas-racer-core") == 0)
+	    {
 		ATLASRACERCoreUnitTest();
-	    else if (strcmp(argv[1], "atlas-kron-core") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "atlas-kron-core") == 0)
+	    {
 		ATLASKronCoreUnitTest();
-	    else if (strcmp(argv[1], "atlas-muon-core") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "atlas-muon-core") == 0)
+	    {
 		ATLASMuonCoreUnitTest();
-	    else if (strcmp(argv[1], "atlas-bench") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "atlas-bench") == 0)
+	    {
 		ATLASBenchmark(argc, argv);
-	    else if (strcmp(argv[1], "atlas-alt-bench") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "atlas-alt-bench") == 0)
+	    {
 		ATLASAltBenchmark(argc, argv);
-	    else if (strcmp(argv[1], "vesta") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "vesta") == 0)
+	    {
 		VESTAUnitTest();
-	    else if (strcmp(argv[1], "helios") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "helios") == 0)
+	    {
 		HELIOSUnitTest();
-	    else if (strcmp(argv[1], "chiron-token-count") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "chiron-token-count") == 0)
+	    {
 		CHIRONTokenLmMetricCountTest();
-	    else if (strcmp(argv[1], "chiron") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "chiron") == 0)
+	    {
 		CHIRONUnitTest();
-	    else if (strcmp(argv[1], "chiron-rank-cause") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "chiron-rank-cause") == 0)
+	    {
 		ChironRankCauseUnitTest();
-	    else if (strcmp(argv[1], "chiron-sira") == 0 || strcmp(argv[1], "sira") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "chiron-sira") == 0 || strcmp(argv[1], "sira") == 0)
+	    {
 	    {
 		CHIRONSiraConfigDefaultsTest();
 		CHIRONSiraDisabledParityTest();
@@ -247,55 +434,85 @@ int main(int argc, char* argv[])
 		CHIRONQClampMathTest();
 		CHIRONQClampEdgeTest();
 	    }
-	    else if (strcmp(argv[1], "chiron-phs") == 0 || strcmp(argv[1], "phs") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "chiron-phs") == 0 || strcmp(argv[1], "phs") == 0)
+	    {
 	    {
 		CHIRONPhsConfigDefaultsTest();
 		CHIRONPhsDisabledParityTest();
 		CHIRONPhsDiagnosticsMathTest();
 		CHIRONPhsEmaTest();
 	    }
-	    else if (strcmp(argv[1], "chiron-ptoc") == 0 || strcmp(argv[1], "ptoc") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "chiron-ptoc") == 0 || strcmp(argv[1], "ptoc") == 0)
+	    {
 	    {
 		CHIRONPtocConfigDefaultsTest();
 		CHIRONPtocDisabledParityTest();
 		CHIRONPtocDiagnosticsMathTest();
 	    }
-	    else if (strcmp(argv[1], "chiron-qclamp") == 0 || strcmp(argv[1], "qclamp") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "chiron-qclamp") == 0 || strcmp(argv[1], "qclamp") == 0)
+	    {
 	    {
 		CHIRONQClampMathTest();
 		CHIRONQClampEdgeTest();
 	    }
-	    else if (strcmp(argv[1], "chiron-agc") == 0 || strcmp(argv[1], "agc") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "chiron-agc") == 0 || strcmp(argv[1], "agc") == 0)
+	    {
 	    {
 		CHIRONAgcClampTest();
 	    }
-	    else if (strcmp(argv[1], "chiron-gc") == 0 || strcmp(argv[1], "gc") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "chiron-gc") == 0 || strcmp(argv[1], "gc") == 0)
+	    {
 	    {
 		CHIRONGradCentralizeTest();
 		CHIRONGradCentralizeBf16Test();
 	    }
-	    else if (strcmp(argv[1], "chiron-relnbound") == 0 || strcmp(argv[1], "relnbound") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "chiron-relnbound") == 0 || strcmp(argv[1], "relnbound") == 0)
+	    {
 	    {
 		CHIRONRelnBackwardBoundedTest();
 	    }
-	    else if (strcmp(argv[1], "chiron-reanchor") == 0 || strcmp(argv[1], "reanchor") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "chiron-reanchor") == 0 || strcmp(argv[1], "reanchor") == 0)
+	    {
 	    {
 		CHIRONRelnReanchorTest();
 	    }
-	    else if (strcmp(argv[1], "chiron-drift") == 0 || strcmp(argv[1], "drift") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "chiron-drift") == 0 || strcmp(argv[1], "drift") == 0)
+	    {
 	    {
 		CHIRONDriftGradCheckTest();
 		CHIRONDriftCpuGpuParityTest();
 		CHIRONDriftReversibilityTest();
 		CHIRONDriftBackwardParityTest();
 	    }
-	    else if (strcmp(argv[1], "chiron-rot") == 0 || strcmp(argv[1], "rot") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "chiron-rot") == 0 || strcmp(argv[1], "rot") == 0)
+	    {
 	    {
 		CHIRONRotCpuTest();
 		CHIRONRotGpuParityTest();
 		CHIRONRotBackwardParityTest();
 	    }
-	    else if (strcmp(argv[1], "chiron-whisc") == 0 || strcmp(argv[1], "whisc") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "chiron-whisc") == 0 || strcmp(argv[1], "whisc") == 0)
+	    {
 	    {
 		WhiSCScaleCpuTest();
 		WhiSCStatsCpuTest();
@@ -305,7 +522,10 @@ int main(int argc, char* argv[])
 		WhiSCInvWalkBackwardParityTest();
 		CHIRONWhiscFuseRelnParityTest();
 	    }
-	    else if (strcmp(argv[1], "chiron-pied") == 0 || strcmp(argv[1], "pied") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "chiron-pied") == 0 || strcmp(argv[1], "pied") == 0)
+	    {
 	    {
 		CHIRONPiedMaskCpuTest();
 		CHIRONPiedCommitInverseCpuTest();
@@ -313,25 +533,43 @@ int main(int argc, char* argv[])
 		CHIRONPiedDualPParityTest();
 		CHIRONPiedDyDualParityTest();
 	    }
-	    else if (strcmp(argv[1], "chiron-gqa-ffn") == 0 || strcmp(argv[1], "gqa-ffn") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "chiron-gqa-ffn") == 0 || strcmp(argv[1], "gqa-ffn") == 0)
+	    {
 	    {
 		CHIRONGqaTiledTest();
 		CHIRONFfnShearTest();
 	    }
-	    else if (strcmp(argv[1], "chiron-vitals") == 0 || strcmp(argv[1], "vitals") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "chiron-vitals") == 0 || strcmp(argv[1], "vitals") == 0)
+	    {
 		CHIRONVitalsUnitTest();
-	    else if (strcmp(argv[1], "chiron-orbit") == 0 || strcmp(argv[1], "orbit") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "chiron-orbit") == 0 || strcmp(argv[1], "orbit") == 0)
+	    {
 		CHIRONOrbitUnitTest();
-	    else if (strcmp(argv[1], "chiron-orbit-bench") == 0 || strcmp(argv[1], "orbit-bench") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "chiron-orbit-bench") == 0 || strcmp(argv[1], "orbit-bench") == 0)
+	    {
 		CHIRONOrbitBenchmark();
-	    else if (strcmp(argv[1], "chiron-pact") == 0 || strcmp(argv[1], "pact") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "chiron-pact") == 0 || strcmp(argv[1], "pact") == 0)
+	    {
 	    {
 		CHIRONPactRefMathTest();
 		CHIRONPactDampSigmaParityTest();
 		CHIRONPactCommitParityTest();
 		CHIRONPactFieldParityTest();
 	    }
-	    else if (strcmp(argv[1], "chiron-echo") == 0 || strcmp(argv[1], "echo") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "chiron-echo") == 0 || strcmp(argv[1], "echo") == 0)
+	    {
 	    {
 		CHIRONEchoStatsCpuTest();
 		CHIRONEchoGradFDCpuTest();
@@ -339,120 +577,258 @@ int main(int argc, char* argv[])
 		CHIRONEchoGpuParityTest();
 		CHIRONEchoZlossZeroCoefBitParityTest();
 	    }
-	    else if (strcmp(argv[1], "chiron-echo-cpu") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "chiron-echo-cpu") == 0)
+	    {
 	    {
 		// GPU-free subset (run while the GPU is occupied by training).
 		CHIRONEchoStatsCpuTest();
 		CHIRONEchoGradFDCpuTest();
 		CHIRONEchoE2CpuTest();
 	    }
-	    else if (strcmp(argv[1], "chiron-crm") == 0 || strcmp(argv[1], "crm") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "chiron-crm") == 0 || strcmp(argv[1], "crm") == 0)
+	    {
 	    {
 		CHIRONCrmCpuMathTest();
 		CHIRONCrmGpuParityTest();
 		CHIRONCrmZeroCoefBitParityTest();
 	    }
-	    else if (strcmp(argv[1], "chiron-crm-cpu") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "chiron-crm-cpu") == 0)
+	    {
 		CHIRONCrmCpuMathTest();
-	    else if (strcmp(argv[1], "chiron-model") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "chiron-model") == 0)
+	    {
 		CHIRONModelUnitTest();
-	    else if (strcmp(argv[1], "chiron-generate-cpu") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "chiron-generate-cpu") == 0)
+	    {
 		CHIRONGenerateCpuUnitTest();
-	    else if (strcmp(argv[1], "chiron-generate") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "chiron-generate") == 0)
+	    {
 		CHIRONGenerateUnitTest();
-	    else if (strcmp(argv[1], "chiron-spectral") == 0 || strcmp(argv[1], "spectral") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "chiron-spectral") == 0 || strcmp(argv[1], "spectral") == 0)
+	    {
 	    {
 		CHIRONSpectralNormTest();
 	    }
-	    else if (strcmp(argv[1], "chiron-sam") == 0 || strcmp(argv[1], "sam") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "chiron-sam") == 0 || strcmp(argv[1], "sam") == 0)
+	    {
 	    {
 		CHIRONSamTest();
 	    }
-	    else if (strcmp(argv[1], "chiron-castelim") == 0 || strcmp(argv[1], "castelim") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "chiron-castelim") == 0 || strcmp(argv[1], "castelim") == 0)
+	    {
 	    {
 		CHIRONRelnDualMirrorTest();
 		CHIRONDwconvDualMirrorTest();
 		CHIRONInnerVOTest();
 		CHIRONGradGroupClampTest();
 	    }
-	    else if (strcmp(argv[1], "chiron-bench") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "chiron-bench") == 0)
+	    {
 		CHIRONBenchmark();
-	    else if (strcmp(argv[1], "vesta-sweep") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "vesta-sweep") == 0)
+	    {
 		VESTASweepBenchmark();
-	    else if (strcmp(argv[1], "vesta-sweep-v2") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "vesta-sweep-v2") == 0)
+	    {
 		VESTASweepV2Benchmark();
-	    else if (strcmp(argv[1], "vesta-sweep-lp") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "vesta-sweep-lp") == 0)
+	    {
 		VESTASweepLambdaPerpExtended();
-	    else if (strcmp(argv[1], "vesta-sweep-mom") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "vesta-sweep-mom") == 0)
+	    {
 		VESTASweepMomentumCompare();
-	    else if (strcmp(argv[1], "vesta-sweep-ablation") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "vesta-sweep-ablation") == 0)
+	    {
 		VESTASweepAblationCompare();
-	    else if (strcmp(argv[1], "vesta-sweep-scale") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "vesta-sweep-scale") == 0)
+	    {
 		VESTASweepScaleLadder();
-	    else if (strcmp(argv[1], "vesta-sweep-scale-push") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "vesta-sweep-scale-push") == 0)
+	    {
 		VESTASweepScalePush();
-	    else if (strcmp(argv[1], "vesta-sweep-raw") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "vesta-sweep-raw") == 0)
+	    {
 		VESTASweepRawMomentumLongHorizon();
-	    else if (strcmp(argv[1], "vesta-sweep-plain-raw") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "vesta-sweep-plain-raw") == 0)
+	    {
 		VESTASweepPlainRawAtScale();
-	    else if (strcmp(argv[1], "vesta-sweep-scale-gpu") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "vesta-sweep-scale-gpu") == 0)
+	    {
 		VESTASweepScaleGpu();
-	    else if (strcmp(argv[1], "vesta-sweep-lp-scale") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "vesta-sweep-lp-scale") == 0)
+	    {
 		VESTASweepLpAtScale();
-	    else if (strcmp(argv[1], "vesta-sweep-long-sched") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "vesta-sweep-long-sched") == 0)
+	    {
 		VESTASweepLongHorizonSchedule();
-	    else if (strcmp(argv[1], "vesta-sweep-same-mem") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "vesta-sweep-same-mem") == 0)
+	    {
 		VESTASweepSameMemory();
-	    else if (strcmp(argv[1], "vesta-sweep-rank") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "vesta-sweep-rank") == 0)
+	    {
 		VESTASweepRankAtScale();
-	    else if (strcmp(argv[1], "vesta-sweep-ultra") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "vesta-sweep-ultra") == 0)
+	    {
 		VESTASweepScaleUltra();
-	    else if (strcmp(argv[1], "vesta-sweep-mega") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "vesta-sweep-mega") == 0)
+	    {
 		VESTASweepScaleMega();
-	    else if (strcmp(argv[1], "vesta-profile-bench") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "vesta-profile-bench") == 0)
+	    {
 		VESTAProfileBench();
-	    else if (strcmp(argv[1], "vesta-profile-bench-long") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "vesta-profile-bench-long") == 0)
+	    {
 		VESTAProfileBenchLong();
-	    else if (strcmp(argv[1], "vesta-refresh-bench") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "vesta-refresh-bench") == 0)
+	    {
 		VESTAGpuRefreshBenchmark();
-	    else if (strcmp(argv[1], "vesta-step-bench") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "vesta-step-bench") == 0)
+	    {
 		VESTAGpuStepBenchmark();
-	    else if (strcmp(argv[1], "fft") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "fft") == 0)
+	    {
 		FFTUnitTest();
-	    else if (strcmp(argv[1], "fisher") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "fisher") == 0)
+	    {
 		FisherTransformUnitTest();
-	    else if (strcmp(argv[1], "kelly") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "kelly") == 0)
+	    {
 		KellyUnitTest();
-	    else if (strcmp(argv[1], "qp") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "qp") == 0)
+	    {
 		QPSolverUnitTest();
-	    else if (strcmp(argv[1], "transformer-grad") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "transformer-grad") == 0)
+	    {
 		TransformerGradientUnitTest();
-	    else if (strcmp(argv[1], "simd-parity") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "simd-parity") == 0)
+	    {
 		SIMDParityUnitTest();
-	    else if (strcmp(argv[1], "sfa-parity") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "sfa-parity") == 0)
+	    {
 		SFAParityUnitTest();
-	    else if (strcmp(argv[1], "sfa-defect-parity") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "sfa-defect-parity") == 0)
+	    {
 		SFADefectParityUnitTest();
-	    else if (strcmp(argv[1], "sfa-bench") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "sfa-bench") == 0)
+	    {
 		SFABenchUnitTest();
-	    else if (strcmp(argv[1], "sampling") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "sampling") == 0)
+	    {
 		SamplingUnitTest();
-	    else if (strcmp(argv[1], "attention-bwd") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "attention-bwd") == 0)
+	    {
 		AttentionBackwardUnitTest();
-	    else if (strcmp(argv[1], "transformer-ops") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "transformer-ops") == 0)
+	    {
 		TransformerOpsUnitTest();
-	    else if (strcmp(argv[1], "transformer-kernels") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "transformer-kernels") == 0)
+	    {
 		TransformerKernelsUnitTest();
-	    else if (strcmp(argv[1], "numerical-edge") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "numerical-edge") == 0)
+	    {
 		NumericalEdgeUnitTest();
-	    else if (strcmp(argv[1], "sfcka") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "sfcka") == 0)
+	    {
 	    {
 		FFTUnitTest();
 		FisherTransformUnitTest();
 		KellyUnitTest();
 		QPSolverUnitTest();
 	    }
-	    else if (strcmp(argv[1], "nnall") == 0)
+	    goto dispatch_done;
+	    }
+	    if (strcmp(argv[1], "nnall") == 0)
+	    {
         {
 		    OHEUnitTest();
 		    MappedDatasetUnitTest();
@@ -524,8 +900,11 @@ int main(int argc, char* argv[])
 		    QNNUnitTest();
 		    QNNExtUnitTest();
         }
-	    else
+	    goto dispatch_done;
+	    }
 		printf("Invalid test: %s\n", argv[1]);
+	    dispatch_done:
+	    ;
 	}
 
 	printf("========================\n");

@@ -19,7 +19,7 @@
 
 namespace {
 
-static bool near(double a, double b, double tol)
+static bool near_eq(double a, double b, double tol)
 {
 	return a == a && b == b && std::fabs(a - b) <= tol;
 }
@@ -124,12 +124,12 @@ void CHIRONVitalsCpuTest()
 	using namespace glades::chiron::vitals;
 	std::printf("  [CHIRON VITALS CPU]\n");
 	std::vector<double> q; q.push_back(4); q.push_back(1); q.push_back(3); q.push_back(2);
-	ASSERT("VITALS quantile median", near(quantile(q, 0.5), 2.5, 1e-12));
+	ASSERT("VITALS quantile median", near_eq(quantile(q, 0.5), 2.5, 1e-12));
 
 	double G = 0.0, S = 0.0;
 	gradient_noise_pair(9.0, 4.5, G, S);
-	ASSERT("VITALS GNS signal", near(G, 3.0, 1e-12));
-	ASSERT("VITALS GNS noise", near(S, 6.0, 1e-12));
+	ASSERT("VITALS GNS signal", near_eq(G, 3.0, 1e-12));
+	ASSERT("VITALS GNS noise", near_eq(S, 6.0, 1e-12));
 
 	std::vector<int> toks;
 	for (int i = 0; i < 24; ++i) toks.push_back(i % 8);
@@ -147,26 +147,26 @@ void CHIRONVitalsCpuTest()
 		r = tracker.observe(make_sample(step));
 
 	ASSERT("V1 depth gain count", r.adjointGain.size() == 2u);
-	ASSERT("V1 telescoping Lambda", near(r.depthLogGain, std::log(4.0), 1e-12));
+	ASSERT("V1 telescoping Lambda", near_eq(r.depthLogGain, std::log(4.0), 1e-12));
 	ASSERT("V1 dp flatness identity", r.dpFlatnessPass);
 	ASSERT("V2 q999 finite", r.observerQ999 == r.observerQ999 && r.observerMax >= 0.2 - 1e-6);
 	ASSERT("V3 ledger closure", r.ledgerClosurePass && r.ledgerClosureRelative < 1e-12);
-	ASSERT("V3 mask calibration", r.maskCalibrationPass && near(r.maskCalibration, 0.9 / 0.81, 1e-12));
+	ASSERT("V3 mask calibration", r.maskCalibrationPass && near_eq(r.maskCalibration, 0.9 / 0.81, 1e-12));
 	ASSERT("V4 clip ledger finite", r.signalClippedFraction > 0.0 && r.signalClippedFraction < 1.0);
-	ASSERT("V5 Adam stats", near(r.adamSignAgreement, 0.75, 1e-12));
-	ASSERT("V6 noise scale", near(r.noiseScale, 2.0, 1e-12));
-	ASSERT("V6 per-group noise", r.groupNoiseScale.size() == 6u && near(r.groupNoiseScale[0], 2.0, 1e-12));
-	ASSERT("V7 efficiency", near(r.optimizerEfficiency, 0.6, 1e-12));
+	ASSERT("V5 Adam stats", near_eq(r.adamSignAgreement, 0.75, 1e-12));
+	ASSERT("V6 noise scale", near_eq(r.noiseScale, 2.0, 1e-12));
+	ASSERT("V6 per-group noise", r.groupNoiseScale.size() == 6u && near_eq(r.groupNoiseScale[0], 2.0, 1e-12));
+	ASSERT("V7 efficiency", near_eq(r.optimizerEfficiency, 0.6, 1e-12));
 	ASSERT("V7 ledger accumulates", r.memorizationLedger > 0.009);
-	ASSERT("V8 susceptibility", near(r.piedSusceptibility, 1.0 / 3.0, 1e-6));
+	ASSERT("V8 susceptibility", near_eq(r.piedSusceptibility, 1.0 / 3.0, 1e-6));
 	ASSERT("V8 MC variance", r.piedMcVariance > 0.0);
-	ASSERT("V9 SAM sharpness", near(r.samSharpness, 0.1, 1e-12));
+	ASSERT("V9 SAM sharpness", near_eq(r.samSharpness, 0.1, 1e-12));
 	ASSERT("V10 strata", r.strata.size() == (size_t)kStrata);
 	ASSERT("V10 mixture identity", r.mixtureReconstructionPass);
 	ASSERT("V11 utility", r.tokenUtilityPerBillion > 0.0);
 	ASSERT("V11 slope identity", r.slopeReconstructionPass);
 	ASSERT("V12 copy gap", r.copyGap == r.copyGap);
-	ASSERT("V13 canary gap", near(r.memorizationGap, 0.15, 1e-12));
+	ASSERT("V13 canary gap", near_eq(r.memorizationGap, 0.15, 1e-12));
 	ASSERT("V14 Peclet", r.peclet == r.peclet && r.transportDrift < 0.0);
 	ASSERT("V15 coverage PR", r.coverageParticipation > 0.0 && r.coverageParticipation <= 1.0);
 	ASSERT("V16 tail/logZ/z", r.hillTailIndex > 0.0 && r.logZQ99 > r.logZMean && r.batchZ == r.batchZ);
@@ -209,7 +209,7 @@ void CHIRONVitalsGpuTapTest()
 	ASSERT("VITALS commit FP32 bit parity", std::memcmp(&hp0[0],&hp1[0],n*sizeof(float))==0);
 	ASSERT("VITALS commit BF16 bit parity", std::memcmp(&hb0[0],&hb1[0],n*sizeof(unsigned short))==0);
 	float est[6]={0}; dStats.download(est,6);
-	ASSERT("VITALS commit count", near(est[0],n,0.5));
+	ASSERT("VITALS commit count", near_eq(est[0],n,0.5));
 	// Production integration observes the canonical commit after it runs;
 	// prove the read-only tap cannot perturb p or its BF16 mirror.
 	dStats.zero();
@@ -225,7 +225,7 @@ void CHIRONVitalsGpuTapTest()
 	    0u,0u,NULL,dDp.data(),dFisher.data()));
 	float hf=0.0f; dFisher.download(&hf,1);
 	double fref=0.0; for(int i=0;i<n;++i){double y=a[i]+b[i]; fref+=y*y*dp[i]*dp[i];}
-	ASSERT("VITALS Fisher parity", near(hf,fref,1e-6));
+	ASSERT("VITALS Fisher parity", near_eq(hf,fref,1e-6));
 
 	// V2 residual.
 	const int T=8;
@@ -236,13 +236,13 @@ void CHIRONVitalsGpuTapTest()
 	dSaved.upload(&saved[0],2*T);dSplit.upload(&split[0],2*T);
 	ASSERT("VITALS residual launch",glades::gpu::chiron_vitals_reanchor_residual(dSaved.data(),dSplit.data(),T,dRes.data()));
 	std::vector<float> hr(T);dRes.download(&hr[0],T);
-	ASSERT("VITALS residual identity",near(hr[0],0.0,1e-7));
-	ASSERT("VITALS residual drift",near(hr[3],0.1,1e-5));
+	ASSERT("VITALS residual identity",near_eq(hr[0],0.0,1e-7));
+	ASSERT("VITALS residual drift",near_eq(hr[3],0.1,1e-5));
 	dRes.zero();
 	ASSERT("VITALS sampled residual launch",glades::gpu::chiron_vitals_reanchor_residual(
 	    dSaved.data(),dSplit.data(),T,dRes.data(),2));
 	std::vector<float> hrs(4);dRes.download(&hrs[0],4);
-	ASSERT("VITALS sampled residual indexing",near(hrs[2],0.2,1e-5));
+	ASSERT("VITALS sampled residual indexing",near_eq(hrs[2],0.2,1e-5));
 
 	// V1 clamp tap and V15 coverage.
 	glades::gpu::GpuBuffer<float> dRows,dSq,dCoverage;
@@ -250,7 +250,7 @@ void CHIRONVitalsGpuTapTest()
 	std::vector<float> rows(32,1.0f); rows[0]=4.0f; std::vector<int> ids(4); for(int i=0;i<4;++i)ids[i]=i;
 	dRows.allocate(32);dRows.upload(&rows[0],32);dSq.allocate(1);dSq.zero();dCounts.allocate(2);dCounts.zero();
 	ASSERT("VITALS row clamp",glades::gpu::row_rms_clamp_vitals(dRows.data(),4,8,2.0f,dCounts.data(),dCounts.data()+1,dSq.data()));
-	float hsq=0;dSq.download(&hsq,1);ASSERT("VITALS raw row sumsq",near(hsq,47.0,1e-5));
+	float hsq=0;dSq.download(&hsq,1);ASSERT("VITALS raw row sumsq",near_eq(hsq,47.0,1e-5));
 	dIds.allocate(4);dIds.upload(&ids[0],4);dCoverage.allocate(8);dCoverage.zero();
 	ASSERT("VITALS coverage launch",glades::gpu::embedding_coverage_accumulate(dIds.data(),dRows.data(),4,8,8,dCoverage.data()));
 	std::vector<float> hcov(8);dCoverage.download(&hcov[0],8);ASSERT("VITALS coverage positive",hcov[0]>0&&hcov[4]==0);
@@ -327,7 +327,7 @@ void CHIRONVitalsGpuTapTest()
 	    (int8_t*)dMIB.data(),(uint8_t*)dVIB.data(),dMSB.data(),dVSB.data(),3e-4f,0.9f,0.95f,1e-8f,0.01f,1.0f,1,na,dAdamStats.data()));
 	std::vector<float> pa(na),pb(na),ast(16);dParA.download(&pa[0],na);dParB.download(&pb[0],na);dAdamStats.download(&ast[0],16);
 	ASSERT("VITALS Adam param bit parity",std::memcmp(&pa[0],&pb[0],na*sizeof(float))==0);
-	ASSERT("VITALS Adam count",near(ast[0],na,0.5));
+	ASSERT("VITALS Adam count",near_eq(ast[0],na,0.5));
 #else
 	std::printf("  [CHIRON VITALS GPU] built without CUDA — skipped\n");
 #endif

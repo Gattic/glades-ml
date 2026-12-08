@@ -2,8 +2,27 @@
 #define GLADES_UNIT_TEST_COMPAT_UNISTD_H
 
 #ifdef _WIN32
+#include <direct.h>
+#include <io.h>
 #include <process.h>
 #include <sys/stat.h>
+
+/* POSIX directory helpers have underscore-prefixed CRT counterparts. */
+#ifndef mkdir
+#define mkdir(path, mode) _mkdir(path)
+#endif
+#ifndef rmdir
+#define rmdir(path) _rmdir(path)
+#endif
+#ifndef getcwd
+#define getcwd(buffer, size) _getcwd((buffer), (size))
+#endif
+#ifndef chdir
+#define chdir(path) _chdir(path)
+#endif
+#ifndef strdup
+#define strdup(source) _strdup(source)
+#endif
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif

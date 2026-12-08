@@ -212,14 +212,23 @@ static const int RT_DH = 4;
 static const int RT_V  = 16;
 static const int RT_DM = 4;  // nH * dH
 
-// Create a temp file path via mkstemp (closes the fd; caller opens via fopen).
+// Create a temp file path (caller opens it via fopen).
 static std::string rt_tmppath()
 {
+#ifdef _WIN32
+	// mkstemp is POSIX-only; GetTempFileNameW creates the file for us.
+	char dir[MAX_PATH] = {0};
+	if (::GetTempPathA(MAX_PATH, dir) == 0) return std::string();
+	char path[MAX_PATH] = {0};
+	if (::GetTempFileNameA(dir, "crt", 0, path) == 0) return std::string();
+	return std::string(path);
+#else
 	char path[] = "/tmp/chiron_rt_XXXXXX";
 	int fd = mkstemp(path);
 	if (fd < 0) return std::string();
 	close(fd);
 	return std::string(path);
+#endif
 }
 
 // Fill n floats with sin(0.1*i + off).
