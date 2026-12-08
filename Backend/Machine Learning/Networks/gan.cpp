@@ -4277,10 +4277,13 @@ void GAN::discCritBody(void* userData, unsigned int begin, unsigned int end)
 					const NNetwork::TensorDFFState& dff = self.discriminator.tensorDff;
 					const NNInfo* skel = self.discriminator.skeleton;
 					ctx.qDelta.resize(numDiscLayers);
-					// Fresh thread contexts have no per-layer storage yet. Size and clear
-					// every layer before writing the Q-path deltas.
 					for (unsigned int li = 0; li < numDiscLayers; ++li)
-						ctx.qDelta[li].assign(dff.sizes[li], 0.0f);
+					{
+						if (ctx.qDelta[li].size() != dff.sizes[li])
+							ctx.qDelta[li].assign(dff.sizes[li], 0.0f);
+						else if (!ctx.qDelta[li].empty())
+							std::memset(&ctx.qDelta[li][0], 0, ctx.qDelta[li].size() * sizeof(float));
+					}
 					for (unsigned int i = 0; i < d.penultDim && i < ctx.sharedGrad.size(); ++i)
 					{
 						if (numDiscLayers >= 3u)
@@ -4475,10 +4478,13 @@ void GAN::genTrainBody(void* userData, unsigned int begin, unsigned int end)
 					const NNetwork::TensorDFFState& dff = self.discriminator.tensorDff;
 					const NNInfo* skel = self.discriminator.skeleton;
 					ctx.qDelta.resize(numDiscLayers);
-					// Fresh thread contexts have no per-layer storage yet. Size and clear
-					// every layer before writing the Q-path deltas.
 					for (unsigned int li = 0; li < numDiscLayers; ++li)
-						ctx.qDelta[li].assign(dff.sizes[li], 0.0f);
+					{
+						if (ctx.qDelta[li].size() != dff.sizes[li])
+							ctx.qDelta[li].assign(dff.sizes[li], 0.0f);
+						else if (!ctx.qDelta[li].empty())
+							std::memset(&ctx.qDelta[li][0], 0, ctx.qDelta[li].size() * sizeof(float));
+					}
 
 					// Penultimate layer: apply activation derivative
 					for (unsigned int i = 0; i < d.penultDim && i < ctx.sharedGrad.size(); ++i)
@@ -5571,6 +5577,13 @@ NNetworkStatus GAN::trainSingleDomain(const DataInput* realData, IGANCallbacks* 
 			threadCtx[tid].genQDHidden.assign(genQHead.hiddenDim, 0.0f);
 			threadCtx[tid].penultActBuf.resize(penultDim, 0.0f);
 			threadCtx[tid].qInfoDFakeBuf.resize(dataDim, 0.0f);
+			if (config.archType == GANConfig::GAN_DFF)
+			{
+				const std::vector<unsigned int>& discSizes = discriminator.tensorDff.sizes;
+				threadCtx[tid].qDelta.resize(discSizes.size());
+				for (size_t li = 0; li < discSizes.size(); ++li)
+					threadCtx[tid].qDelta[li].assign(discSizes[li], 0.0f);
+			}
 		}
 		if (hasStyle)
 		{

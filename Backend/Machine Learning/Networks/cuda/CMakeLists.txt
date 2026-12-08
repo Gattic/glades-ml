@@ -25,6 +25,7 @@ set(GLADES_CUDA_SOURCES
 	gpu_mpot.cu
 	gpu_mfio.cu
 	gpu_orbit.cu
+	gpu_qnn.cu
 	gpu_dfa.cu
 	gpu_trcd.cu
 	gpu_lcp.cu
@@ -44,9 +45,9 @@ set(GLADES_CUDA_SOURCES
 
 add_library(GladesCUDA STATIC ${GLADES_CUDA_SOURCES})
 
-# CUDA needs at least C++11 for device lambdas, etc.
+# Shared project headers (e.g. GPointer.h) use C++20 concepts.
 set_target_properties(GladesCUDA PROPERTIES
-	CUDA_STANDARD 17
+	CUDA_STANDARD 20
 	CUDA_STANDARD_REQUIRED ON
 	CUDA_SEPARABLE_COMPILATION OFF
 	POSITION_INDEPENDENT_CODE ON
@@ -103,10 +104,11 @@ else()
 	target_link_libraries(GladesCUDA cudart)
 endif()
 
-# Generate code for common architectures.
-# Users can override via CMAKE_CUDA_ARCHITECTURES.
+# Generate code for common architectures (sm_80+ is required by the 1-bit
+# WMMA GEMM kernel; see the CMAKE_CUDA_ARCHITECTURES guard in the root
+# CMakeLists.txt). Users can override via CMAKE_CUDA_ARCHITECTURES.
 if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES OR CMAKE_CUDA_ARCHITECTURES STREQUAL "")
-	set_target_properties(GladesCUDA PROPERTIES CUDA_ARCHITECTURES "75;80;86;89;90")
+	set_target_properties(GladesCUDA PROPERTIES CUDA_ARCHITECTURES "80;86;89;90")
 endif()
 
 install(TARGETS GladesCUDA EXPORT gladesConfig

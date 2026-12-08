@@ -2615,6 +2615,7 @@ void glades::NNetwork::SGDHelper_DFF(unsigned int inputRowCounter, int runType)
 					//   scale = min(1, clipNorm / (norm + eps))
 					//
 					// Defaults preserve behavior (globalGradClipNorm == 0 disables).
+					const bool useAdamW = (trainingConfig.optimizer.type == OptimizerConfig::ADAMW);
 					float gradNorm = 0.0f;
 					float gradScale = 1.0f;
 					const float clipNorm = trainingConfig.globalGradClipNorm;
@@ -2630,7 +2631,7 @@ void glades::NNetwork::SGDHelper_DFF(unsigned int inputRowCounter, int runType)
 							for (size_t idx = 0; idx < tr.W.size(); ++idx)
 							{
 								float g = tr.gW[idx] * invBatch;
-								if ((wd1 != 0.0f) || (wd2 != 0.0f))
+								if (!useAdamW && ((wd1 != 0.0f) || (wd2 != 0.0f)))
 								{
 									const float w = tr.W[idx];
 									const float wSign = (w > 0.0f) ? 1.0f : ((w < 0.0f) ? -1.0f : 0.0f);
@@ -2720,6 +2721,95 @@ void glades::NNetwork::SGDHelper_DFF(unsigned int inputRowCounter, int runType)
 							    "SGDHelper_DFF: ATLAS bias update produced NaN/Inf");
 							running = false;
 							return;
+						}
+					}
+
+					tensorDff.batchCount = 0;
+				}
+				else if (useAdamW)
+				{
+					// Decoupled AdamW update matching SGDHelper_QNN semantics.
+					++tensorDff.optimizerStep;
+					const float beta1 = trainingConfig.optimizer.adamBeta1;
+					const float beta2 = trainingConfig.optimizer.adamBeta2;
+					const float epsAdam = trainingConfig.optimizer.adamEps;
+					const float stepF = static_cast<float>(tensorDff.optimizerStep);
+					const float bc1 = trainingConfig.optimizer.adamBiasCorrection ? (1.0f - powf(beta1, stepF)) : 1.0f;
+					const float bc2 = trainingConfig.optimizer.adamBiasCorrection ? (1.0f - powf(beta2, stepF)) : 1.0f;
+
+					for (unsigned int t = 0; t < tensorDff.T.size(); ++t)
+					{
+						TensorDFFState::Transition& tr = tensorDff.T[t];
+						const float lr = skeleton->getLearningRate(t) * lrScheduleMultiplier;
+						const float wd1 = skeleton->getWeightDecay1(t);
+						const float wd2 = skeleton->getWeightDecay2(t);
+
+						if (tr.vW.size() != tr.W.size())
+							tr.vW.assign(tr.W.size(), 0.0f);
+						if (tr.v2W.size() != tr.W.size())
+							tr.v2W.assign(tr.W.size(), 0.0f);
+						if (tr.vBias.size() != tr.bias.size())
+							tr.vBias.assign(tr.bias.size(), 0.0f);
+						if (tr.v2Bias.size() != tr.bias.size())
+							tr.v2Bias.assign(tr.bias.size(), 0.0f);
+
+						for (size_t idx = 0; idx < tr.W.size(); ++idx)
+						{
+							float g = tr.gW[idx] * invBatch;
+							if (wd1 != 0.0f)
+							{
+								const float w = tr.W[idx];
+								const float wSign = (w > 0.0f) ? 1.0f : ((w < 0.0f) ? -1.0f : 0.0f);
+								g += wd1 * wSign;
+							}
+							g *= gradScale;
+							if (!is_finite(g))
+							{
+								lastStatus = NNetworkStatus(NNetworkStatus::INTERNAL_ERROR, "SGDHelper_DFF: non-finite weight gradient detected (NaN/Inf)");
+								running = false;
+								return;
+							}
+
+							tr.vW[idx] = (beta1 * tr.vW[idx]) + ((1.0f - beta1) * g);
+							tr.v2W[idx] = (beta2 * tr.v2W[idx]) + ((1.0f - beta2) * g * g);
+							const float mHat = tr.vW[idx] / bc1;
+							const float vHat = tr.v2W[idx] / bc2;
+							tr.W[idx] -= lr * ((mHat / (sqrtf(vHat) + epsAdam)) + (wd2 * tr.W[idx]));
+							tr.gW[idx] = 0.0f;
+							if (!is_finite(tr.W[idx]) || !is_finite(tr.vW[idx]) || !is_finite(tr.v2W[idx]))
+							{
+								lastStatus = NNetworkStatus(NNetworkStatus::INTERNAL_ERROR, "SGDHelper_DFF: non-finite AdamW weight update detected (NaN/Inf)");
+								running = false;
+								return;
+							}
+						}
+
+						for (unsigned int j = 0; j < tr.out; ++j)
+						{
+							float gB = (j < tr.gBias.size()) ? (tr.gBias[j] * invBatch) : 0.0f;
+							gB *= gradScale;
+							if (!is_finite(gB))
+							{
+								lastStatus = NNetworkStatus(NNetworkStatus::INTERNAL_ERROR, "SGDHelper_DFF: non-finite bias gradient detected (NaN/Inf)");
+								running = false;
+								return;
+							}
+							if (j < tr.bias.size())
+							{
+								tr.vBias[j] = (beta1 * tr.vBias[j]) + ((1.0f - beta1) * gB);
+								tr.v2Bias[j] = (beta2 * tr.v2Bias[j]) + ((1.0f - beta2) * gB * gB);
+								const float mHatB = tr.vBias[j] / bc1;
+								const float vHatB = tr.v2Bias[j] / bc2;
+								tr.bias[j] -= lr * (mHatB / (sqrtf(vHatB) + epsAdam));
+							}
+							if (j < tr.gBias.size())
+								tr.gBias[j] = 0.0f;
+							if (j < tr.bias.size() && (!is_finite(tr.bias[j]) || !is_finite(tr.vBias[j]) || !is_finite(tr.v2Bias[j])))
+							{
+								lastStatus = NNetworkStatus(NNetworkStatus::INTERNAL_ERROR, "SGDHelper_DFF: non-finite AdamW bias update detected (NaN/Inf)");
+								running = false;
+								return;
+							}
 						}
 					}
 

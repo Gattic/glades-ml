@@ -23,6 +23,8 @@ ddp-test.cpp
 transformer-improvements-test.cpp
 transformer-gradient-test.cpp
 cnn-test.cpp
+qnn-test.cpp
+qnn-ext-test.cpp
 garch-test.cpp
 egarch-test.cpp
 gan-test.cpp

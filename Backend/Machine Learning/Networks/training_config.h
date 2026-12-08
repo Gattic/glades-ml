@@ -13,6 +13,7 @@
 #include <cmath>
 #include <stdint.h> // uint64_t (C++98-friendly)
 #include <vector>
+#include "../GMath/quaternion.h"
 
 namespace glades {
 
@@ -2238,6 +2239,135 @@ struct ChironConfig
 	}
 };
 
+// Quaternion Neural Network (TYPE_QNN) boundary & initialization configuration.
+struct QuaternionConfig
+{
+	enum InputPackingMode
+	{
+		// Pack up to 4 real input features per quaternion's (r, i, j, k) lanes
+		// with zero-padding for trailing lanes: Q_in = ceil(D_real / 4).
+		PACK_GROUPS_OF_4 = QUAT_PACK_GROUPS_OF_4,
+		// Embed each real input feature into the real lane of its own quaternion:
+		// x_f -> (x_f, 0, 0, 0), Q_in = D_real.
+		ONE_QUAT_PER_FEATURE = QUAT_ONE_PER_FEATURE
+	};
+
+	enum OutputReadoutMode
+	{
+		// One output quaternion per scalar output (Q_out = D_out); read .r.
+		READOUT_REAL_PART = QUAT_READOUT_REAL_PART,
+		// Pack up to 4 scalar outputs into each output quaternion's (r, i, j, k) lanes:
+		// Q_out = ceil(D_out / 4).
+		READOUT_SPLIT_COMPONENTS = QUAT_READOUT_SPLIT_COMPONENTS,
+		// Pack up to 3 scalar outputs into each output quaternion's (i, j, k) lanes:
+		// Q_out = ceil(D_out / 3). Every output triple is a pure 3D vector.
+		READOUT_VECTOR_PART = QUAT_READOUT_VECTOR_PART
+	};
+
+	enum LayerMode
+	{
+		// Standard dense left-Hamilton transition: z_m = b_m + sum_n W_{m,n} (x) a_n.
+		LAYER_STANDARD = QUAT_LAYER_STANDARD,
+		// Exact SO(3) conjugation-equivariant bilinear Hamilton transition.
+		LAYER_SO3_EQUIVARIANT = QUAT_LAYER_SO3_EQUIVARIANT,
+		// Dual-quaternion bilinear transition, equivariant to the SE(3) adjoint
+		// action. Nodes are quaternion pairs, so every layer width must be even.
+		LAYER_SE3_DUAL_EQUIVARIANT = QUAT_LAYER_SE3_DUAL_EQUIVARIANT,
+		// Cl(3,0) geometric-product bilinear transition, equivariant to O(3)
+		// (rotations and parity). Nodes are quaternion pairs.
+		LAYER_CL3_EQUIVARIANT = QUAT_LAYER_CL3_EQUIVARIANT
+	};
+
+	enum ActivationMode
+	{
+		// Component-wise split scalar activation using NNInfo's activation type.
+		ACT_SPLIT = QUAT_ACT_SPLIT,
+		// Singularity-free SO(3)-equivariant polar tanh on hidden layers.
+		ACT_POLAR_TANH = QUAT_ACT_POLAR_TANH
+	};
+
+	enum NormMode
+	{
+		NORM_NONE = QUAT_NORM_NONE,
+		// Project every hidden node onto the unit sphere (rotor renormalization).
+		NORM_ROTOR = QUAT_NORM_ROTOR,
+		// Divide every hidden layer by the RMS of its node norms.
+		NORM_LAYER = QUAT_NORM_LAYER
+	};
+
+	enum TokenReadoutMode
+	{
+		TOKEN_READOUT_POOLED_MEAN = QUAT_TOKEN_READOUT_POOLED_MEAN,
+		TOKEN_READOUT_PER_TOKEN = QUAT_TOKEN_READOUT_PER_TOKEN
+	};
+
+	enum EvalPrecision
+	{
+		EVAL_FP32 = QUAT_EVAL_FP32,
+		EVAL_BF16 = QUAT_EVAL_BF16,
+		EVAL_FP16 = QUAT_EVAL_FP16
+	};
+
+	enum Device
+	{
+		DEVICE_CPU = 0,
+		// Batched CUDA forward/backward for dense standard / SO(3)-bilinear
+		// networks; the optimizer stays on the host.
+		DEVICE_CUDA = 1
+	};
+
+	InputPackingMode inputPacking;
+	OutputReadoutMode outputReadout;
+	LayerMode layerMode;
+	ActivationMode activationMode;
+	// Use Quaternion He uniform init sqrt(3/(2*Q_in)) for RELU/LEAKY transitions,
+	// and Quaternion Glorot uniform init sqrt(3/(2*(Q_in+Q_out))) otherwise.
+	bool useHeInitForRelu;
+
+	// Hidden-layer normalization applied after the activation (and after the
+	// residual / attention sums of that layer).
+	NormMode normMode;
+	// Add the layer input to the layer output wherever a hidden transition
+	// keeps the width.
+	bool residual;
+	// LAYER_STANDARD only: factor every transition whose rank can drop as
+	// W = U (x) V with `lowRank` inner quaternions. 0 keeps full-rank weights.
+	unsigned int lowRank;
+	// > 0: the real lane of every input quaternion is an integer species id in
+	// [0, speciesCount) that is replaced by a learned scalar. In token mode
+	// id 0 on a token's first quaternion marks a padding token.
+	unsigned int speciesCount;
+	// > 1: the input row is `tokenCount` tokens of equal width; hidden
+	// transitions are shared across tokens. 0 and 1 mean a dense network.
+	unsigned int tokenCount;
+	// Self-attention sub-layers after the first `attentionBlocks` hidden
+	// layers (LAYER_STANDARD and LAYER_SO3_EQUIVARIANT).
+	unsigned int attentionBlocks;
+	TokenReadoutMode tokenReadout;
+	// Test-time only: round parameters and every layer's values to this
+	// storage precision (reduced-precision equivariance probe).
+	EvalPrecision evalPrecision;
+	Device device;
+
+	QuaternionConfig()
+	    : inputPacking(PACK_GROUPS_OF_4),
+	      outputReadout(READOUT_REAL_PART),
+	      layerMode(LAYER_STANDARD),
+	      activationMode(ACT_SPLIT),
+	      useHeInitForRelu(true),
+	      normMode(NORM_NONE),
+	      residual(false),
+	      lowRank(0u),
+	      speciesCount(0u),
+	      tokenCount(0u),
+	      attentionBlocks(0u),
+	      tokenReadout(TOKEN_READOUT_POOLED_MEAN),
+	      evalPrecision(EVAL_FP32),
+	      device(DEVICE_CPU)
+	{
+	}
+};
+
 struct TrainingConfig
 {
 	// If > 0, overrides NNInfo::batchSize for this run.
@@ -2335,6 +2465,9 @@ struct TrainingConfig
 	// CNN run config (used only for TYPE_CNN).
 	CNNConfig cnn;
 
+	// Quaternion Neural Network config (used only for TYPE_QNN).
+	QuaternionConfig qnn;
+
 	TrainingConfig()
 	    : minibatchSizeOverride(0),
 	      tbpttWindowOverride(0),
@@ -2354,7 +2487,8 @@ struct TrainingConfig
 	      ddp(),
 	      gradientCheckpointing(false),
 	      chiron(),
-	      cnn()
+	      cnn(),
+	      qnn()
 	{
 	}
 };

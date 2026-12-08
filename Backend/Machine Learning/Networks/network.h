@@ -22,6 +22,7 @@
 #include "Backend/Database/GTable.h"
 #include "../State/Terminator.h"
 #include "../GMath/cmatrix.h"
+#include "../GMath/quaternion.h"
 #include "../Structure/nninfo.h" // ensure NNInfo is a complete type for ownedSkeleton deletion
 #include "../rng.h"
 #include "training_callbacks.h"
@@ -36,6 +37,7 @@
 #include "transformer_types.h"
 #include "aligned_allocator.h"
 #include "cuda/gpu_dispatch.h"
+#include "cuda/gpu_qnn.h"
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -83,6 +85,8 @@ class Connection;
 };
 
 void GANUnitTest();
+void QNNUnitTest();
+void QNNExtUnitTest();
 
 namespace glades {
 
@@ -107,6 +111,8 @@ private:
 	friend GradientBuffer;
 	friend DeconvScratchArena;
 	friend void ::GANUnitTest();
+	friend void ::QNNUnitTest();
+	friend void ::QNNExtUnitTest();
 
 public:
 	struct TrainerRunDiagnostics
@@ -809,10 +815,13 @@ private:
 			unsigned int in;
 			unsigned int out;
 			std::vector<float> W;
-			std::vector<float> vW; // momentum/velocity
+			std::vector<float> vW;     // momentum/velocity or AdamW first moment m
+			std::vector<float> v2W;    // AdamW second moment v (allocated lazily)
 			// Per-neuron bias (stored in the Node graph as the final edge weight).
 			// bias[j] corresponds to output unit j for this transition.
 			std::vector<float> bias;
+			std::vector<float> vBias;  // AdamW bias first moment m (allocated lazily)
+			std::vector<float> v2Bias; // AdamW bias second moment v (allocated lazily)
 
 			// Accumulated gradients for current minibatch
 			std::vector<float> gW;
@@ -827,15 +836,16 @@ private:
 		std::vector< std::vector<float> > a;      // a[layerIndex][i]
 		std::vector< std::vector<float> > delta;  // delta for non-input layers; delta[li] aligns with a[li]
 
-		// Minibatch accumulation count.
+		// Minibatch accumulation count and AdamW step counter.
 		unsigned int batchCount;
+		unsigned long long optimizerStep;
 
 		// ATLAS optimizer state (one per Transition; used when optimizer.type==ATLAS).
 		std::vector<atlas::WeightState> atlasState;
 		HelmState helm;
 		AsterState aster;
 
-		TensorDFFState() : initialized(false), batchCount(0) {}
+		TensorDFFState() : initialized(false), batchCount(0), optimizerStep(0ULL) {}
 
 		void reset()
 		{
@@ -845,6 +855,7 @@ private:
 			a.clear();
 			delta.clear();
 			batchCount = 0;
+			optimizerStep = 0ULL;
 			helm.reset();
 			aster.reset();
 		}
@@ -1128,6 +1139,203 @@ private:
 
 	TensorCNNState tensorCnn;
 	CNNScratch cnnScratch;
+
+	// === Quaternion Neural Network (TYPE_QNN) state ===
+	struct TensorQNNState
+	{
+		bool initialized;
+		unsigned int realInputSize;
+		unsigned int realOutSize;
+		unsigned int inputPackingMode;
+		unsigned int outputReadoutMode;
+		unsigned int layerMode;
+		unsigned int activationMode;
+		unsigned int normMode;
+		unsigned int residual;        // 0/1
+		unsigned int lowRank;         // requested inner rank (0 = full rank)
+		unsigned int speciesCount;    // 0 = no species embedding
+		unsigned int tokenCount;      // >= 1; 1 = dense network
+		unsigned int attentionBlocks;
+		unsigned int tokenReadoutMode;
+		// Set by configure(): one token, single-quaternion nodes, full-rank
+		// transitions and no species table, residual, attention or
+		// normalization. Such networks run the specialized row function.
+		bool plainDense;
+		// Per-token quaternion layer widths: [Q_tok, H_1, ..., H_L, Q_out].
+		// Q_out is per token for TOKEN_READOUT_PER_TOKEN, otherwise for the row.
+		std::vector<unsigned int> qSizes;
+
+		struct Transition
+		{
+			unsigned int qIn;
+			unsigned int qOut;
+			// 0: W is the full [qOut][qIn] matrix.
+			// r > 0: low-rank Hamilton factorization, W is the right factor
+			// [r][qIn] and U the left factor [qOut][r].
+			unsigned int rank;
+			// Row-major. Paired layer modes store two quaternions (left map,
+			// right map) per (node_out, node_in): [(qOut/2)*(qIn/2)*2].
+			std::vector<Quaternion> W;
+			std::vector<Quaternion> vW;   // momentum / Adam first moment m
+			std::vector<Quaternion> v2W;  // Adam second moment v
+			std::vector<Quaternion> gW;   // accumulated minibatch gradients
+
+			std::vector<Quaternion> bias;
+			std::vector<Quaternion> vBias;
+			std::vector<Quaternion> v2Bias;
+			std::vector<Quaternion> gBias;
+
+			std::vector<Quaternion> U;
+			std::vector<Quaternion> vU;
+			std::vector<Quaternion> v2U;
+			std::vector<Quaternion> gU;
+
+			Transition() : qIn(0u), qOut(0u), rank(0u) {}
+		};
+
+		std::vector<Transition> T;
+
+		// Self-attention sub-layer applied after hidden layer `layer`.
+		// q/k/v are bias-free [width][width] projections.
+		struct AttentionBlock
+		{
+			unsigned int layer;
+			unsigned int width;
+			Transition q;
+			Transition k;
+			Transition v;
+			// Scratch: projections [token][width] and weights [token][token].
+			std::vector<Quaternion> Q;
+			std::vector<Quaternion> K;
+			std::vector<Quaternion> V;
+			std::vector<float> alpha;
+
+			AttentionBlock() : layer(0u), width(0u) {}
+		};
+
+		std::vector<AttentionBlock> attn;
+
+		// Species scalar embedding table [speciesCount][Q_tok]; only .r is used.
+		std::vector<Quaternion> speciesW;
+		std::vector<Quaternion> speciesVW;
+		std::vector<Quaternion> speciesV2W;
+		std::vector<Quaternion> speciesGW;
+
+		// One trainable array with its optimizer state. `layer` selects the
+		// skeleton's learning rate / momentum / weight decay.
+		struct ParamBlock
+		{
+			std::vector<Quaternion>* w;
+			std::vector<Quaternion>* m;
+			std::vector<Quaternion>* v;
+			std::vector<Quaternion>* g;
+			unsigned int layer;
+			bool decay;
+
+			ParamBlock(std::vector<Quaternion>& w_,
+			           std::vector<Quaternion>& m_,
+			           std::vector<Quaternion>& v_,
+			           std::vector<Quaternion>& g_,
+			           unsigned int layer_,
+			           bool decay_)
+			    : w(&w_), m(&m_), v(&v_), g(&g_), layer(layer_), decay(decay_)
+			{
+			}
+		};
+
+		// Per-sample forward/backward scratch, indexed [layer][token * width + node].
+		std::vector< std::vector<Quaternion> > z;     // pre-activations (layers 1..L+1)
+		std::vector< std::vector<Quaternion> > a;     // activations (layers 0..L+1)
+		std::vector< std::vector<Quaternion> > delta; // dL/dz (layers 1..L+1) and dL/da[0]
+		// Bilinear factor caches (equivariant layer modes only)
+		std::vector< std::vector<Quaternion> > eqL;
+		std::vector< std::vector<Quaternion> > eqR;
+		// Hidden-layer intermediates, allocated only for layers that need them:
+		// activation output, attention input, and normalization input.
+		std::vector< std::vector<Quaternion> > actOut;
+		std::vector< std::vector<Quaternion> > attnIn;
+		std::vector< std::vector<Quaternion> > preNorm;
+		// Low-rank inner activations per transition [token * rank + k].
+		std::vector< std::vector<Quaternion> > lrMid;
+		// Pooled-mean readout input and its gradient (tokenCount > 1, pooled).
+		std::vector<Quaternion> pooled;
+		std::vector<Quaternion> pooledGrad;
+		std::vector<unsigned char> tokenValid;
+		std::vector<unsigned int> speciesIds;
+		// Training rows waiting for the next device batch (DEVICE_CUDA).
+		std::vector<unsigned int> cudaPendingRows;
+		// Row scratch that is refilled for every row and kept so that the
+		// refill does not allocate: inverted dropout masks per quaternion node
+		// (layer 0 = input, layers 1..H = hidden) with their scales, dL/da of
+		// the transition being backpropagated, and the softmax buffers.
+		std::vector< std::vector<unsigned char> > keepMasks;
+		std::vector<float> keepScales;
+		std::vector<Quaternion> gradA;
+		std::vector<float> softmaxLogits;
+		std::vector<float> softmaxProbs;
+
+		// Scalar output readout buffer (length realOutSize)
+		std::vector<float> outReadout;
+
+		unsigned int batchCount;
+		unsigned long long optimizerStep;
+
+		TensorQNNState()
+		    : initialized(false),
+		      realInputSize(0u),
+		      realOutSize(0u),
+		      inputPackingMode(0u),
+		      outputReadoutMode(0u),
+		      layerMode(0u),
+		      activationMode(0u),
+		      normMode(0u),
+		      residual(0u),
+		      lowRank(0u),
+		      speciesCount(0u),
+		      tokenCount(1u),
+		      attentionBlocks(0u),
+		      tokenReadoutMode(0u),
+		      plainDense(false),
+		      batchCount(0u),
+		      optimizerStep(0ULL)
+		{
+		}
+
+		void reset();
+
+		// Validates the configuration, derives qSizes and allocates every
+		// parameter array (zero-filled) and scratch buffer. `hidden` holds the
+		// skeleton's hidden layer sizes.
+		bool configure(const QuaternionConfig& cfg,
+		               unsigned int realIn,
+		               unsigned int realOut,
+		               const std::vector<unsigned int>& hidden,
+		               std::string& err);
+
+		// True when the state was configured for exactly this shape, with the
+		// hidden layer sizes of `skeleton`. Runs for every row, so it does not
+		// allocate.
+		bool matches(const QuaternionConfig& cfg,
+		             unsigned int realIn,
+		             unsigned int realOut,
+		             const NNInfo& skeleton) const;
+
+		// Every trainable array in a fixed order: per transition W, bias, [U];
+		// then per attention block q, k, v; then the species table.
+		void collectParams(std::vector<ParamBlock>& out);
+
+		bool isPaired() const { return quaternionLayerModeIsPaired(layerMode); }
+		bool pooledReadout() const
+		{
+			return tokenReadoutMode == static_cast<unsigned int>(QuaternionConfig::TOKEN_READOUT_POOLED_MEAN);
+		}
+		bool layerHasResidual(unsigned int layer) const;
+		const AttentionBlock* attentionAfter(unsigned int layer) const;
+	};
+
+	TensorQNNState tensorQnn;
+	// Device buffers of the batched CUDA path; created on first use.
+	gpu::GpuQnnState* gpuQnnState;
 
 	// === Transposed-convolution (deconv) generator state ===
 	struct TensorDeconvState
@@ -2038,6 +2246,15 @@ private:
 	void SGDHelper_LSTM(unsigned int inputRowCounter, int runType);
 	void SGDHelper_TRANSFORMER(unsigned int inputRowCounter, int runType);
 	void SGDHelper_CNN(unsigned int inputRowCounter, int runType);
+	void SGDHelper_QNN(unsigned int inputRowCounter, int runType);
+	// One row on the host; kGeneral == false is the plain dense specialization.
+	template <bool kGeneral> void qnnRunRow(unsigned int inputRowCounter, int runType);
+	// TYPE_QNN stages shared by the per-sample CPU path and the batched CUDA path.
+	bool qnnReadout(bool useSoftmax);
+	bool qnnRecordOutputs(const float* yData, unsigned int ySize, unsigned int dataSize);
+	bool qnnOutputDeltas(const float* yData, unsigned int ySize, Quaternion* outDelta);
+	bool qnnApplyUpdate();
+	void SGDHelper_QNN_CudaBatch(unsigned int inputRowCounter);
 
 	// Transformer SGD sub-functions (split from SGDHelper_TRANSFORMER for readability).
 	// The config struct bundles per-epoch derived values so the extracted methods
@@ -2196,7 +2413,10 @@ public:
 		// chiron_reln_forward/inverse/backward, chiron_attention_shear_backward)
 		// instead of storing activations. Phase A: dispatch enum + feature
 		// flag. Phase B: full forward/backward orchestration.
-		TYPE_TRANSFORMER_CHIRON = 7
+		TYPE_TRANSFORMER_CHIRON = 7,
+		// Quaternion Neural Network: quaternion-valued nodes, weights, biases,
+		// Hamilton-product dense transitions, and exact H-space backpropagation.
+		TYPE_QNN = 8
 	};
 
 	enum

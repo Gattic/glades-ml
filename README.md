@@ -1,4 +1,4 @@
-# glades v0.59
+# glades v0.60
 
 ## Website
 http://glades-ml.com/
